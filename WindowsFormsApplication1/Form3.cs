@@ -1877,6 +1877,46 @@ namespace WindowsFormsApplication1
             InitializeForm();
         }
 
+        /// <summary>★P1-2：主程序关窗时的轻量停止请求（可在 UI 线程对多个连接调用，不 Join、不 Invoke）。
+        /// 只做两件事：① 置停止标志，让 clientmonitor/Listen/receiveClient/fun 等后台线程看到后自行退出；
+        /// ② 关闭监听/客户机/串口，解除阻塞在 Accept/Receive/Read 的线程。
+        /// 不做完整释放（不 Dispose、不清集合），完整收口仍由 ReleaseInstance/Dispose 负责；
+        /// 所有操作均允许跨线程调用且内部吞异常，进程随后由 Environment.Exit 结束。</summary>
+        internal void RequestStopReceiving()
+        {
+            try
+            {
+                stop = true;
+                bAccpet = false;
+                _listenStarted = false;
+                _tcpClientNeedReconnect = false;
+            }
+            catch { }
+            // 先复位按钮文本，防止 clientmonitor 唤醒后按“仍是打开状态”的旧文本自动重开串口
+            try { if (button6 != null && !button6.IsDisposed) button6.Text = "打开串口"; } catch { }
+            try { if (socketClient != null) { socketClient.Close(); } } catch { }
+            try { if (socketWatch != null) { socketWatch.Close(); } } catch { }
+            try
+            {
+                var snapshot = serverSocket;
+                if (snapshot != null)
+                    foreach (var kv in snapshot)
+                        try { kv.Value.Close(); } catch { }
+            }
+            catch { }
+            try
+            {
+                if (mdcan != null && mdcan.port != null && mdcan.port.IsOpen)
+                {
+                    var p = mdcan.port.PortName ?? "";
+                    try { mdcan.port.Close(); } catch { }
+                    // 串口被强制关闭后必须释放 COM 互斥登记，避免同进程后续重开被误判“被占用”
+                    if (SerialPortGuard.IsComPort(p)) SerialPortGuard.Release(p, SerialOwner);
+                }
+            }
+            catch { }
+        }
+
         /// <summary>整窗实例释放（管理器删除/关闭时调用）：停三通道运行时并释放 COM 占用登记。
         /// 与 Form3_FormClosing 不同——不弹“关闭检测”询问，直接收尾；窗口本身由调用方 Dispose。</summary>
         internal void ReleaseInstance()

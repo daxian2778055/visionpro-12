@@ -81,6 +81,13 @@ namespace WindowsFormsApplication1
         // ★P2：线程池线程（InitializeForm 末尾 Task.Run）写 true，轮询线程（Fins_duxie）读；加 volatile 保证跨线程可见性
         public volatile bool chushihua = false;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> _triggerLatch = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+
+        // ★P1-3 相机13：空读值不参与切型判定；成功受理后忽略自己写回的返回值(ACK)回声；
+        //   同值请求 5 秒内不重复派发，5 秒后仍允许同值重试。
+        private string _schemeAckEchoValue;
+        private string _schemeLastRequestValue;
+        private int _schemeLastRequestTick = int.MinValue;
+
         private int _lastTrigReadFailLogTick; // ★R11：读失败跳过触发判定的限流日志时戳
         private int _commFailCount = 0;
         private int _reconnecting = 0;
@@ -3331,25 +3338,49 @@ namespace WindowsFormsApplication1
                                                     if (pap.Key == 13 && qiehuanzhong == 0 && pap.Value.Length > 2 && pap.Value[2] == "true")
                                                     {
 
-                                                        if (qiehuan(shuju_temp.Replace("\0", "")) == 1)
+                                                        // ★P1-3：空值不参与切型（历史“重复空事件”根因）；自己写回的 ACK 回声跳过。
+                                                        string schemeVal = shuju_temp.Replace("\0", "").Trim();
+                                                        if (schemeVal.Length == 0)
+                                                            continue;
+                                                        if (_schemeAckEchoValue != null && schemeVal != _schemeAckEchoValue && schemeVal != _schemeLastRequestValue)
+                                                            _schemeAckEchoValue = null;
+                                                        if (_schemeAckEchoValue != null && schemeVal == _schemeAckEchoValue)
                                                         {
-                                                            if (File.Exists(lujing.Replace("\0", "")))
-                                                            {
-                                                                qiehuanzhong = 1;
-                                                                SelectionChangedEventArgs E = new SelectionChangedEventArgs(shuju_temp, pap.Key.ToString(), "0", _linkId);
-                                                                // ★G6：订阅者异常/无人订阅时原样上抛会打断轮询，且 qiehuanzhong 永久 1 锁死该通道切型
-                                                                try
+                                                            _schemeAckEchoValue = null;   // 一次性消费，之后 PLC 写同值仍可发起新请求
+                                                            _schemeLastRequestValue = null;
+                                                            continue;
+                                                        }
+                                                        // 同值重试限流：值变化立即放行；同值 5s 内不重复派发。
+                                                        int schemeNow = Environment.TickCount;
+                                                        if (schemeVal == _schemeLastRequestValue
+                                                            && unchecked(schemeNow - _schemeLastRequestTick) < CommTriggerHelper.SchemeSameValueRetryIntervalMs)
+                                                            continue;
+                                                        _schemeLastRequestValue = schemeVal;
+                                                        _schemeLastRequestTick = schemeNow;
+
+                                                        if (qiehuan(schemeVal) == 1)
+                                                        {
+                                                                if (File.Exists(lujing.Replace("\0", "")))
                                                                 {
-                                                                    var hSw = getData;
-                                                                    if (hSw == null) qiehuanzhong = 0;
-                                                                    else hSw(this, E);
+                                                                    qiehuanzhong = 1;
+                                                                    bool dispatchOk = false;
+                                                                    SelectionChangedEventArgs E = new SelectionChangedEventArgs(shuju_temp, pap.Key.ToString(), "0", _linkId);
+                                                                    // ★G6：订阅者异常/无人订阅时原样上抛会打断轮询，且 qiehuanzhong 永久 1 锁死该通道切型
+                                                                    try
+                                                                    {
+                                                                        var hSw = getData;
+                                                                        if (hSw == null) qiehuanzhong = 0;
+                                                                        else { hSw(this, E); dispatchOk = true; }
+                                                                    }
+                                                                    catch (Exception exSw)
+                                                                    {
+                                                                        qiehuanzhong = 0;
+                                                                        Log("切型事件派发异常(已复位切换标志): " + exSw.Message);
+                                                                    }
+                                                                    string ackVal = (camera_dic[13][1] ?? "").Replace("\0", "").Trim();
+                                                                    if (dispatchOk && ackVal.Length > 0 && !ackVal.Contains("无") && ackVal != schemeVal)
+                                                                        _schemeAckEchoValue = ackVal;
                                                                 }
-                                                                catch (Exception exSw)
-                                                                {
-                                                                    qiehuanzhong = 0;
-                                                                    Log("切型事件派发异常(已复位切换标志): " + exSw.Message);
-                                                                }
-                                                            }
                                                             else
                                                             {
                                                                 // ★C7 修复：路径不存在时补写失败回执——原实现连 [4] 都不写、

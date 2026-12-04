@@ -121,10 +121,12 @@ namespace WindowsFormsApplication1.Core.Logging
             }
         }
 
-        /// <summary>入队一个刷新哨兵并等待其被处理，保证此前的日志均已落盘。</summary>
-        public void Flush(TimeSpan timeout)
+        /// <summary>入队一个刷新哨兵并等待其被处理，保证此前的日志均已落盘。
+        /// ★P2-4：返回是否真正等到哨兵处理完成；已停止/入队失败/超时均返回 false，
+        /// 调用方（如读取日志窗）据此可知读到的文件可能缺少最后一段内容。</summary>
+        public bool Flush(TimeSpan timeout)
         {
-            if (_stopping) return;
+            if (_stopping) return false;
 
             using (ManualResetEventSlim signal = new ManualResetEventSlim(false))
             {
@@ -132,8 +134,8 @@ namespace WindowsFormsApplication1.Core.Logging
                 entry.Time = DateTime.Now;
                 entry.FlushSignal = signal;
 
-                if (!_queue.TryAdd(entry)) return;
-                signal.Wait(timeout);
+                if (!_queue.TryAdd(entry)) return false;
+                return signal.Wait(timeout);
             }
         }
 

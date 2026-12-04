@@ -21,8 +21,9 @@ namespace WindowsFormsApplication1.Core.Logging
         /// <summary>同步直写，绕过后台队列。仅用于崩溃/退出路径，业务代码请勿使用。</summary>
         void WriteCritical(string message);
 
-        /// <summary>等待队列中的日志全部落盘，最长等待 <paramref name="timeout"/>。</summary>
-        void Flush(TimeSpan timeout);
+        /// <summary>等待队列中的日志全部落盘，最长等待 <paramref name="timeout"/>。
+        /// 返回 false 表示已停止、队列入队失败或等待超时，调用方不得假定此前日志已写入磁盘。</summary>
+        bool Flush(TimeSpan timeout);
 
         /// <summary>停止后台写线程并落盘剩余日志。</summary>
         void Shutdown(TimeSpan timeout);

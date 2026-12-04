@@ -88,18 +88,20 @@ namespace WindowsFormsApplication1
         [System.Runtime.ExceptionServices.HandleProcessCorruptedStateExceptions]
         [DllImport("kernel32.dll", EntryPoint = "CopyMemory", SetLastError = false)]
         public static extern void CopyMemory(IntPtr dest, IntPtr src, uint count);
-        bool m_bGrabbing1 = false;
-        bool m_bGrabbing2 = false;
-        bool m_bGrabbing3 = false;
-        bool m_bGrabbing4 = false;
-        bool m_bGrabbing5 = false;
-        bool m_bGrabbing6 = false;
-        bool m_bGrabbing7 = false;
-        bool m_bGrabbing8 = false;
-        bool m_bGrabbing9 = false;
-        bool m_bGrabbing10 = false;
-        bool m_bGrabbing11 = false;
-        bool m_bGrabbing12 = false;
+        // ★线程安全：这些标志由 UI 线程/重连 Task/检测队列 worker 写，触发线程与看门狗线程读。
+        //   原为普通 bool，跨线程可能读到旧值（误判“未采集”漏触发，或误判“已采集”对已拆句柄发触发）。
+        volatile bool m_bGrabbing1 = false;
+        volatile bool m_bGrabbing2 = false;
+        volatile bool m_bGrabbing3 = false;
+        volatile bool m_bGrabbing4 = false;
+        volatile bool m_bGrabbing5 = false;
+        volatile bool m_bGrabbing6 = false;
+        volatile bool m_bGrabbing7 = false;
+        volatile bool m_bGrabbing8 = false;
+        volatile bool m_bGrabbing9 = false;
+        volatile bool m_bGrabbing10 = false;
+        volatile bool m_bGrabbing11 = false;
+        volatile bool m_bGrabbing12 = false;
         int m_nCanOpenDeviceNum;        // ch:设备使用数量 | en:Used Device Number
         int m_nDevNum;        // ch:在线设备数量 | en:Online Device Number
         MyCamera.MV_FRAME_OUT_INFO_EX[] m_stFrameInfo = new MyCamera.MV_FRAME_OUT_INFO_EX[12];
@@ -6051,10 +6053,19 @@ namespace WindowsFormsApplication1
                                     catch (Exception ex) { _logger.WriteLog("相机" + (camIdx + 1) + " 串口输出失败: " + ex.Message); serialVal = "无"; }
                                 }
                                 // ★ 2026-09-13：接入 per-相机 FIFO 队列，保证同一相机结果按帧序发送。
-                                _cameraResultWork[camIdx >= 0 && camIdx < 12 ? camIdx : 0].Enqueue(() =>
+                                // ★P2-3：非法 camIdx 不再回落到相机1的队列（会让一条不属于相机1的结果占用其 FIFO），
+                                //   直接丢弃并限流留痕；正常流程 camIdx 由 ParsePathNumberIndex 得到，必在 0..11。
+                                if (camIdx >= 0 && camIdx < 12)
                                 {
-                                    WriteNoProtoResultToConfiguredLinks(camIdx, tcpVal, serialVal, sendTcp, sendSerial);
-                                });
+                                    _cameraResultWork[camIdx].Enqueue(() =>
+                                    {
+                                        WriteNoProtoResultToConfiguredLinks(camIdx, tcpVal, serialVal, sendTcp, sendSerial);
+                                    });
+                                }
+                                else
+                                {
+                                    LogInvalidResultSlot(camIdx, "无协议结果");
+                                }
                             }
                             if (_comm.Omron.CanWriteResultOutput())
                             {
@@ -6096,10 +6107,18 @@ namespace WindowsFormsApplication1
                             //   同协议内一台相机只归一条连接（CommCameraGuard 防呆），按协议遍历 1~4 不会重复命中。
                             // ★ 2026-09-13：结果经 per-相机 FIFO 队列，保证同一相机结果按帧序发送。
                             // ★F9：结果回写走专用队列（不丢）
-                            _cameraResultWork[camIdx >= 0 && camIdx < 12 ? camIdx : 0].Enqueue(() =>
+                            // ★P2-3：同无协议分支，非法槽位不得回落相机1队列。
+                            if (camIdx >= 0 && camIdx < 12)
                             {
-                                WriteResultToProtocolOwners(camIdx, fins, modbustcps, modbusrtus, !runOk);
-                            });
+                                _cameraResultWork[camIdx].Enqueue(() =>
+                                {
+                                    WriteResultToProtocolOwners(camIdx, fins, modbustcps, modbusrtus, !runOk);
+                                });
+                            }
+                            else
+                            {
+                                LogInvalidResultSlot(camIdx, "协议结果");
+                            }
                             if (runOk && myjob.zidongbaoguang && camIdx >= 0 && camIdx < 12 && _cameraCtrl.Cameras[camIdx] != null)
                             {
                                 // ★ 按需创建（性能优先）：未启用自动曝光的相机不再每帧生成空转任务
@@ -8828,6 +8847,22 @@ namespace WindowsFormsApplication1
             }
         }
 
+        private int _lastInvalidResultSlotLogTick = int.MinValue;
+
+        /// <summary>★P2-3：结果队列遇到非法相机槽位时限流留痕（5s 一条），不影响本帧其它统计/存图逻辑。</summary>
+        private void LogInvalidResultSlot(int camIdx, string resultKind)
+        {
+            try
+            {
+                int now = Environment.TickCount;
+                if (now - _lastInvalidResultSlotLogTick <= 5000) return;
+                _lastInvalidResultSlotLogTick = now;
+                _logger.WriteLog(resultKind + "入队被忽略：相机槽位非法(" + camIdx
+                    + ")。请检查方案路径与相机序号解析（ParsePathNumberIndex）。");
+            }
+            catch { }
+        }
+
         /// <summary>
         /// 检测结果按"配置了该流程反馈的连接"广播：对每条协议遍历连接 1~4，谁在该协议的
         /// camera_dic 里绑定了这台相机就回写给谁；未绑定/未使能/反馈通道为"无"的连接内部自然 no-op。
@@ -8880,9 +8915,12 @@ namespace WindowsFormsApplication1
             try { _comm.Modbustcp?.StopPolling(); } catch { }
             try { _comm.ModbusRtu?.StopPolling(); } catch { }
             try { _comm.Omron?.StopPolling(); } catch { }
+            // ★P1-2：无协议连接 1（主窗 frm3）同样停止接收线程，避免关窗泵消息期间继续上报帧。
+            try { if (frm3 != null && !frm3.IsDisposed) frm3.RequestStopReceiving(); } catch { }
             // ★修复（回归分析 #4）：连接 2~4 的整窗实例在 FormCommManager 的常驻池里，不在 _comm 的三个单例中；
             //   原实现只停连接 1，关窗泵消息这 2 秒里 2~4 的 FINS/Modbus 仍在轮询。
             //   这里只置停止标志、不 Join（每实例 Join 最多 1 秒，UI 线程不能为 12 条运行时排队空等）。
+            //   ★P1-2：该调用现同时覆盖无协议连接 2~4 的 Form3 接收线程。
             try { if (frmCommManager != null && !frmCommManager.IsDisposed) frmCommManager.RequestStopAllLinkPolling(); } catch { }
         }
 
@@ -9484,19 +9522,15 @@ namespace WindowsFormsApplication1
                                                         //   StartGrabbing/PayloadSize 失败时该槽"已连接但不采集"永久僵死
                                                         //   （下一轮 IsDeviceConnected 直接 return，再无重试路径），软触发恒被拒。
                                                         //   失败则回滚 yun 并完整销毁置 null，交给下一轮按名重扫（可自愈）。
-                                                        if (!PrepareCameraGrab(capturedSlot, out grabRet))
+                                                        MyCamera attemptedCamera = null;
+                                                        if (!PrepareCameraGrab(capturedSlot, out grabRet, out attemptedCamera))
                                                         {
                                                             _jobs.Myjobs[capturedSlot].yun = 0;
-                                                            lock (_cameraLock)
-                                                            {
-                                                                try { _cameraCtrl.Cameras[capturedSlot].MV_CC_StopGrabbing_NET(); } catch { }
-                                                                SetCameraGrabbing(capturedSlot, false);
-                                                                try { _cameraCtrl.Cameras[capturedSlot].MV_CC_CloseDevice_NET(); } catch { }
-                                                                try { _cameraCtrl.Cameras[capturedSlot].MV_CC_DestroyDevice_NET(); } catch { }
-                                                                _cameraCtrl.Cameras[capturedSlot] = null;
-                                                            }
-                                                            _logger.WriteLog("相机" + (capturedSlot + 1) + "重连后启动取流失败(nRet=" + grabRet + ")，已销毁句柄待按名重扫");
-                                                            cameraState += "相机" + (capturedSlot + 1) + "重连后启动取流失败\r\n";
+                                                            // ★P0-2：统一走失败收口——置 _slotClosing、停流→等回调→Close/Destroy→
+                                                            //   锁内置 null、清 pending、复位传输层缓存。原内联实现漏掉这些，
+                                                            //   会在 Destroy 与在途像素转换之间留下崩溃窗口，并让旧触发记录配到重连后的第一帧。
+                                                            ReleaseFailedCameraSlot(capturedSlot, grabRet, "重连后启动取流", attemptedCamera);
+                                                            cameraState += "相机" + (capturedSlot + 1) + "重连后启动取流失败，等待下一轮重连\r\n";
                                                         }
                                                         else
                                                         {
@@ -9582,19 +9616,13 @@ namespace WindowsFormsApplication1
                                             job.yun = 1;
                                             int grabRet;
                                             // ★B2 修复（与 capturedSlot 分支同）：启动取流失败则回滚 yun 并销毁置 null，交给按名重扫自愈
-                                            if (!PrepareCameraGrab(slot, out grabRet))
+                                            MyCamera attemptedCamera = null;
+                                            if (!PrepareCameraGrab(slot, out grabRet, out attemptedCamera))
                                             {
                                                 job.yun = 0;
-                                                lock (_cameraLock)
-                                                {
-                                                    try { _cameraCtrl.Cameras[slot].MV_CC_StopGrabbing_NET(); } catch { }
-                                                    SetCameraGrabbing(slot, false);
-                                                    try { _cameraCtrl.Cameras[slot].MV_CC_CloseDevice_NET(); } catch { }
-                                                    try { _cameraCtrl.Cameras[slot].MV_CC_DestroyDevice_NET(); } catch { }
-                                                    _cameraCtrl.Cameras[slot] = null;
-                                                }
-                                                _logger.WriteLog("相机" + (slot + 1) + "重连后启动取流失败(nRet=" + grabRet + ")，已销毁句柄待按名重扫");
-                                                cameraState += "相机" + (slot + 1) + "重连后启动取流失败\r\n";
+                                                // ★P0-2：同 capturedSlot 分支，统一走 ReleaseFailedCameraSlot，禁止再内联拆解。
+                                                ReleaseFailedCameraSlot(slot, grabRet, "重连后启动取流", attemptedCamera);
+                                                cameraState += "相机" + (slot + 1) + "重连后启动取流失败，等待下一轮重连\r\n";
                                             }
                                             else
                                             {
@@ -10084,6 +10112,17 @@ namespace WindowsFormsApplication1
                         _jobs.ApplyCommTrigger(_jobs.Myjobs[i], i, e.Selection, lmode, ltv1, ltv2, "fins", new CommTriggerSource(e.LinkId, 1, e.Selection));
                         continue;
                     }
+                    // ★P1-1：连接2~4 取不到自己的绑定时必须忽略本次触发，禁止回退连接1的 camera_dic。
+                    //   否则会用连接1的触发模式/比较值处理来自连接N的触发，而来源仍记 N，造成误判/漏检与错连接回写。
+                    if (e.LinkId > 1)
+                    {
+                        WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                            "linkcam-miss-fins-" + e.LinkId + "-" + (i + 1),
+                            m => _logger.WriteLog(m),
+                            "FINS连接" + e.LinkId + "触发相机" + (i + 1)
+                                + "，但该连接未绑定此相机（或子实例未注册），本次触发已忽略（不再回退连接1参数）", 5000);
+                        continue;
+                    }
 
                     if (!_comm.Omron.camera_dic.ContainsKey(i + 1)) continue;
                     GetCamTrigParams(_comm.Omron.camera_dic[i + 1], out string mode, out string tv1, out string tv2);
@@ -10192,6 +10231,16 @@ namespace WindowsFormsApplication1
                         _jobs.ApplyCommTrigger(_jobs.Myjobs[i], i, e.Selection, lmode, ltv1, ltv2, "modbustcp", new CommTriggerSource(e.LinkId, 2, e.Selection));
                         continue;
                     }
+                    // ★P1-1：同 FINS——连接2~4 未取到自身绑定时忽略，禁止回退连接1。
+                    if (e.LinkId > 1)
+                    {
+                        WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                            "linkcam-miss-mbptcp-" + e.LinkId + "-" + (i + 1),
+                            m => _logger.WriteLog(m),
+                            "ModbusTCP连接" + e.LinkId + "触发相机" + (i + 1)
+                                + "，但该连接未绑定此相机（或子实例未注册），本次触发已忽略（不再回退连接1参数）", 5000);
+                        continue;
+                    }
                     if (!_comm.Modbustcp.camera_dic.ContainsKey(i + 1)) continue;
                     GetCamTrigParams(_comm.Modbustcp.camera_dic[i + 1], out string mode, out string tv1, out string tv2);
                     _jobs.ApplyCommTrigger(_jobs.Myjobs[i], i, e.Selection, mode, tv1, tv2, "modbustcp", new CommTriggerSource(e.LinkId, 2, e.Selection));
@@ -10297,6 +10346,16 @@ namespace WindowsFormsApplication1
                     {
                         GetCamTrigParams(linkCam, out string lmode, out string ltv1, out string ltv2);
                         _jobs.ApplyCommTrigger(_jobs.Myjobs[i], i, e.Selection, lmode, ltv1, ltv2, "modbusrtu", new CommTriggerSource(e.LinkId, 3, e.Selection));
+                        continue;
+                    }
+                    // ★P1-1：同 FINS——连接2~4 未取到自身绑定时忽略，禁止回退连接1。
+                    if (e.LinkId > 1)
+                    {
+                        WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                            "linkcam-miss-mbprtu-" + e.LinkId + "-" + (i + 1),
+                            m => _logger.WriteLog(m),
+                            "ModbusRTU连接" + e.LinkId + "触发相机" + (i + 1)
+                                + "，但该连接未绑定此相机（或子实例未注册），本次触发已忽略（不再回退连接1参数）", 5000);
                         continue;
                     }
                     if (!_comm.ModbusRtu.camera_dic.ContainsKey(i + 1)) continue;
@@ -14836,7 +14895,7 @@ namespace WindowsFormsApplication1
                 try { _jobs.ClearAllCommTriggerPending(); } catch { }
                 for (int i = 0; i < 12; ++i)
                 {
-                    int nRet;
+                    bool closingMarked = false;
 
                     try
                     {
@@ -14846,6 +14905,10 @@ namespace WindowsFormsApplication1
                         //   现改为按"槽位是否真有相机对象"无条件关闭全部 12 槽。
                         if (_cameraCtrl.Cameras[i] != null)
                         {
+                            // ★P0-1：先置"拆除中"，再停流/销毁。回调入口与像素转换段都会复查该标志。
+                            Interlocked.Exchange(ref _slotClosing[i], 1);
+                            closingMarked = true;
+
                             // ★ 关键修复：先停止抓流，再关闭设备（防止回调线程冲突）
                             // ★修复（回审）：原 Thread.Sleep(30) 在 lock(_cameraLock) 内，等于把锁按住 30ms/路。
                             //   改为"停流(持锁) → 30ms 等 SDK 回调线程退场(锁外) → 关设备/销毁(持锁)"，
@@ -14853,20 +14916,32 @@ namespace WindowsFormsApplication1
                             bool needSettle = false;
                             lock (_cameraLock)
                             {
-                            bool[] isGrabbing = new bool[] { m_bGrabbing1, m_bGrabbing2, m_bGrabbing3, m_bGrabbing4,
-                                                              m_bGrabbing5, m_bGrabbing6, m_bGrabbing7, m_bGrabbing8, m_bGrabbing9, m_bGrabbing10, m_bGrabbing11, m_bGrabbing12 };
-                            if (i < isGrabbing.Length && isGrabbing[i])
+                            var camToStop = _cameraCtrl.Cameras[i];
+                            if (camToStop != null)
                             {
-                                _cameraCtrl.Cameras[i].MV_CC_StopGrabbing_NET();
+                            if (IsCameraGrabbing(i))
+                            {
+                                camToStop.MV_CC_StopGrabbing_NET();
                                 needSettle = true;
+                            }
+                            // ★必须在锁内、销毁前清软件采集标志：软触发线程先看它再决定是否发令，
+                            //   否则锁释放后、m_bGrabbingN 清零前的窗口里仍会对已销毁句柄发 TriggerSoftware。
+                            SetCameraGrabbing(i, false);
                             }
                             }
                             if (needSettle) Thread.Sleep(30);
 
                             lock (_cameraLock)
                             {
-                            nRet = _cameraCtrl.Cameras[i].MV_CC_CloseDevice_NET();
-                            int nRetDestroy = _cameraCtrl.Cameras[i].MV_CC_DestroyDevice_NET();
+                            var camToClose = _cameraCtrl.Cameras[i];
+                            if (camToClose != null)
+                            {
+                            int nRet = camToClose.MV_CC_CloseDevice_NET();
+                            int nRetDestroy = camToClose.MV_CC_DestroyDevice_NET();
+                            // ★P0-1：Destroy 成功返回后立即在同一把锁内置 null，再记日志。
+                            //   原实现在锁外置空，等锁的触发/取流线程可能在“锁已释放、引用未清空”的间隙
+                            //   拿到已销毁的句柄继续调用 SDK；先置空也避免日志异常导致 finally 二次 Destroy。
+                            _cameraCtrl.Cameras[i] = null;
                             // ★修复（全代码复审）：原实现丢弃返回码 + catch{} 空吞 → 关设备失败无痕、
                             //   句柄又被无条件置空，设备未优雅释放（下次开机 0x80000007 绑不回）。
                             if (nRet != MyCamera.MV_OK || nRetDestroy != MyCamera.MV_OK)
@@ -14876,6 +14951,11 @@ namespace WindowsFormsApplication1
                                     + " Destroy=" + nRetDestroy + "（设备可能未优雅释放；下次开机若绑不回请断电重启相机）");
                             }
                             }
+                            else
+                            {
+                                _cameraCtrl.Cameras[i] = null;
+                            }
+                            }
                         }
                     }
                     catch (Exception ex)
@@ -14883,8 +14963,36 @@ namespace WindowsFormsApplication1
                         _cameraCloseHadFailure = true;   // ★同上：拆除异常同样视为本次关相机失败
                         _logger.WriteLog("相机" + (i + 1) + " 拆除异常: " + ex.Message);
                     }
-                    // 关闭后立即置空，防止后续对无效句柄调用 SDK
-                    _cameraCtrl.Cameras[i] = null;
+                    finally
+                    {
+                        // ★异常路径也要保证句柄不泄漏：正常路径已在锁内置 null；只有在 StopGrabbing
+                        //   或 Close/Destroy 中途抛异常、槽位仍非空时才补一次 Close/Destroy。
+                        try
+                        {
+                            lock (_cameraLock)
+                            {
+                                var camLeft = _cameraCtrl.Cameras[i];
+                                if (camLeft != null)
+                                {
+                                    try { camLeft.MV_CC_CloseDevice_NET(); } catch { }
+                                    try { camLeft.MV_CC_DestroyDevice_NET(); } catch { }
+                                    _cameraCloseHadFailure = true;
+                                }
+                            }
+                        }
+                        catch { }
+                        // 置空必须在相机锁内，避免其它线程拿到“已销毁但未置空”的句柄。
+                        try
+                        {
+                            lock (_cameraLock) { _cameraCtrl.Cameras[i] = null; }
+                        }
+                        catch { }
+                        SetCameraGrabbing(i, false);
+                        m_slotTLayerType[i] = 0;
+                        _lostFrameCache[i] = "0";
+                        if (closingMarked)
+                            Interlocked.Exchange(ref _slotClosing[i], 0);
+                    }
                 }
                 // ★ 修复（关设备顺序）：所有相机已停止取流并关闭后，再释放非托管缓冲，
                 //   避免海康 SDK 回调线程仍在用 m_pSaveImageBuf 做像素转换时被 FreeHGlobal 导致崩溃

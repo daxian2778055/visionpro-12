@@ -35,7 +35,14 @@ namespace WindowsFormsApplication1
         public string ReadLog(string path)
         {
             // 先落盘，避免读到尚未刷出的当日日志
-            try { LogManager.Default.Flush(TimeSpan.FromSeconds(1)); }
+            try
+            {
+                if (!LogManager.Default.Flush(TimeSpan.FromSeconds(1)))
+                {
+                    // ★P2-4：超时/已停止时明确留痕（同步直写，避免再进队列），提示读到的内容可能缺最后一段。
+                    LogManager.Default.WriteCritical("读取日志前 Flush 未完成（超时或日志系统已停止），显示内容可能缺少最后若干条。");
+                }
+            }
             catch { }
 
             try

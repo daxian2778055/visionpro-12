@@ -1133,6 +1133,17 @@ namespace WindowsFormsApplication1
         // ★P2：线程池线程（InitializeForm 末尾 Task.Run）写 true，轮询线程（Fins_duxie）读；加 volatile 保证跨线程可见性
         public volatile bool chushihua = false;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> _triggerLatch = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
+
+        // ★P1-3 相机13切型去重（配合“返回值”握手，不改变失败重试语义）：
+        //   ① 空读值直接忽略——历史“重复空事件”的根因是空串命中了同样为空的触发配置行；
+        //   ② 成功受理后记住即将写回的返回值，轮询读到该值时认定为自己的 ACK 回声并跳过，
+        //      防止返回值恰好命中另一方案行而误切；
+        //   ③ 同值请求做 5 秒重试限流（CommTriggerHelper.SchemeSameValueRetryIntervalMs）：
+        //      切型失败/回执被抑制时不会每圈重试风暴，5 秒后仍允许 PLC 用同值重试；
+        //      值一旦变化立即放行；成功后的重复事件另由 qiehuanzhong 与主窗“同路径不切”兜底。
+        private string _schemeAckEchoValue;
+        private string _schemeLastRequestValue;
+        private int _schemeLastRequestTick = int.MinValue;
         private int _lastTrigReadFailLogTick; // ★R11：读失败跳过触发判定的限流日志时戳
         private int _commFailCount = 0;
         private int _reconnecting = 0;
@@ -1815,11 +1826,32 @@ namespace WindowsFormsApplication1
                                                     //   避免"置了锁却因主窗使能条件不满足而不切换 → 该连接切型永久锁死"。
                                                     if (pap.Key == 13 && qiehuanzhong == 0 && pap.Value.Length > 2 && pap.Value[2] == "true")
                                                     {
-
-                                                        if (qiehuan(shuju_temp.Replace("\0", "")) == 1)
+                                                        // ★P1-3：空值不参与切型（历史“重复空事件”根因）；自己写回的 ACK 回声跳过。
+                                                        string schemeVal = shuju_temp.Replace("\0", "").Trim();
+                                                        if (schemeVal.Length == 0)
+                                                            continue;
+                                                        if (_schemeAckEchoValue != null && schemeVal != _schemeAckEchoValue && schemeVal != _schemeLastRequestValue)
+                                                            _schemeAckEchoValue = null;   // PLC 已改成新值：本次 ACK 窗口失效，别在以后误吞真实请求
+                                                        if (_schemeAckEchoValue != null && schemeVal == _schemeAckEchoValue)
                                                         {
-                                                            if (File.Exists(lujing.Replace("\0", "")))
-                                                            {
+                                                            // 切型成功后软件把“返回值”写回本通道：这是 ACK 回声，不是新的切型请求。
+                                                            // 一次性消费，之后 PLC 若再次写入相同值仍可正常发起请求。
+                                                            _schemeAckEchoValue = null;
+                                                            _schemeLastRequestValue = null;   // ACK 后允许同值立即发起下一次请求（PLC 重发同一方案）
+                                                            continue;
+                                                        }
+                                                        // 同值重试限流：值变化立即放行；同值 5s 内不重复派发，防失败时每圈重试风暴。
+                                                        int schemeNow = Environment.TickCount;
+                                                        if (schemeVal == _schemeLastRequestValue
+                                                            && unchecked(schemeNow - _schemeLastRequestTick) < CommTriggerHelper.SchemeSameValueRetryIntervalMs)
+                                                            continue;
+                                                        _schemeLastRequestValue = schemeVal;
+                                                        _schemeLastRequestTick = schemeNow;
+
+                                                        if (qiehuan(schemeVal) == 1)
+                                                        {
+                                                                if (File.Exists(lujing.Replace("\0", "")))
+                                                                {
                                                                 // ★P0 修复（连接 2~4 切型永久失效）：
                                                                 //   原实现 ① 未给事件设置 LinkId（默认 0）→ 主界面误当连接 1 的切型处理；
                                                                 //   ② 在此置本窗体锁 qiehuanzhong=1，而主界面 linkId>1 分支用 GetSwitchLock(linkId)
@@ -1827,6 +1859,7 @@ namespace WindowsFormsApplication1
                                                                 //   修法：连接 1 保持原行为（门控仍走本窗体 qiehuanzhong，由主界面连接 1 分支复位）；
                                                                 //        连接 2~4 改走 RaiseSchemeSwitch 携带 LinkId，门控统一由主界面
                                                                 //        SetSwitchLock/GetSwitchLock 负责（切换中/同路径会被其拦截，不会重复切换）。
+                                                                bool dispatchOk = false;
                                                                 if (_linkId <= 1)
                                                                 {
                                                                     qiehuanzhong = 1;
@@ -1837,7 +1870,7 @@ namespace WindowsFormsApplication1
                                                                     {
                                                                         var hSw = getData;
                                                                         if (hSw == null) qiehuanzhong = 0;
-                                                                        else hSw(this, E);
+                                                                        else { hSw(this, E); dispatchOk = true; }
                                                                     }
                                                                     catch (Exception exSw)
                                                                     {
@@ -1847,8 +1880,14 @@ namespace WindowsFormsApplication1
                                                                 }
                                                                 else
                                                                 {
-                                                                    RaiseSchemeSwitch(shuju_temp, lujing, _linkId);
+                                                                    try { RaiseSchemeSwitch(shuju_temp, lujing, _linkId); dispatchOk = true; }
+                                                                    catch (Exception exSw) { Log("切型事件派发异常: " + exSw.Message); }
                                                                 }
+                                                                // 成功受理后登记预期的 ACK 回声值（返回值由主窗切型完成后写回本通道）。
+                                                                // 未配置返回值（空/“无”）或返回值与请求值相同则不登记。
+                                                                string ackVal = (camera_dic[13][1] ?? "").Replace("\0", "").Trim();
+                                                                if (dispatchOk && ackVal.Length > 0 && !ackVal.Contains("无") && ackVal != schemeVal)
+                                                                    _schemeAckEchoValue = ackVal;
                                                             }
                                                             else
                                                             {

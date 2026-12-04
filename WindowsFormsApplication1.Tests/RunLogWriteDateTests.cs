@@ -45,7 +45,7 @@ namespace WindowsFormsApplication1.Tests
             }
 
             public void WriteCritical(string message) { Write(message); }
-            public void Flush(TimeSpan timeout) { }
+            public bool Flush(TimeSpan timeout) { return true; }
             public void Shutdown(TimeSpan timeout) { }
             public int DroppedCount { get { return 0; } }
 

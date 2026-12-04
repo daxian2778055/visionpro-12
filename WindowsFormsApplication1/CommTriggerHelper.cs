@@ -9,6 +9,14 @@ namespace WindowsFormsApplication1
     public static class CommTriggerHelper
     {
         /// <summary>
+        /// ★P1-3：相机13“同一个请求值”的最小重试间隔（毫秒）。
+        /// 切型失败/回执被抑制时 PLC 请求值不会被返回值改走，若每圈（默认20ms）都重新派发，
+        /// 会形成重试风暴并反复弹框/卸载方案。值一旦变化立即放行；同值在间隔内只处理一次。
+        /// 5 秒后允许 PLC 用同一值重试（不做永久锁死，避免现场必须改值才能恢复）。
+        /// </summary>
+        public const int SchemeSameValueRetryIntervalMs = 5000;
+
+        /// <summary>
         /// ★R11（第25轮）：读结果文本是否为“读取失败”文案（DemoUtils.ReadResultRender1 失败时输出
         /// “Read Failed”/“not corrent”）。失败文案不能当作 PLC 值参与触发/切型判定，
         /// 否则网络抖动会造成同值重复触发 + 每圈向 PLC 反复回写反馈。
