@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "2189697F7CFC573F762F4BBAE1F3DFC6A2612EA1376EBADB046D86B7AAEC129E"
+        "sha256":  "BDD1F16331FD5BB14C427E412C66236E09B18B2E32E176CD75759D3FD19AB412"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -77,7 +77,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/CommTriggerHelper.cs",
-        "sha256":  "1CE63B5CC01C1EAB05F01139FA08D062A9B1AC27C40E53859B5B1586ACC108D0"
+        "sha256":  "7C40F40CBA3FA28846B6B7B228A77E8E6BA79A1DDF5519414CC24A247BBC300E"
     },
     {
         "path":  "WindowsFormsApplication1/CommTriggerSource.cs",
@@ -101,7 +101,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/ErrorLog.cs",
-        "sha256":  "D7D23C1A3C559F086760A8B72955986AEBB26F8C36A7904A47AD7E9C97678739"
+        "sha256":  "5C9800590D7E7413822D675C45E7B3EB5407EFF73B32FF2C74C2FB906BB2B0D2"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera18Events.cs",
@@ -117,11 +117,11 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "A2EE85B8E644B84DCD63BE09EC10BE4B4F0ED8B6221E50575BD5F5D61C1D47A1"
+        "sha256":  "6100DCC9464CFB5C75371DF038118B42B7EEBFF4913B95339E2AD2BDDDA0631E"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
-        "sha256":  "37E724F3C134A474E77A85E453D0DB9807F9738204B8F83F78E62491394CAC74"
+        "sha256":  "60350AA2F0B513AC3F60C2A822B20B7DBA1CE5E735E83E35C0D5E467CCBA00D5"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
@@ -153,7 +153,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form3.cs",
-        "sha256":  "0D0DA0F54324C1E59453E49F2AE92E19E299A31A110CC0B1B062AE05C37FB3FD"
+        "sha256":  "B9E2212F56BE3CFAF1DB923ED34E24B58EC1909E11FAC90BDB4E10A0A5A41810"
     },
     {
         "path":  "WindowsFormsApplication1/Form3.Designer.cs",
@@ -221,7 +221,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/FormModbus.cs",
-        "sha256":  "6BB1F48442E5C216EAF7E44CEB42487DE5C8348D83A26969831DF3268BA17AFF"
+        "sha256":  "1080FD4A08BBC0EC62263D46D261D1F1CEC5AA88F72F48FF91546646EF9CB817"
     },
     {
         "path":  "WindowsFormsApplication1/FormModbus.Designer.cs",
@@ -229,7 +229,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/FormModbusRtu.cs",
-        "sha256":  "6DFD36299B5C8BFC135EF6BFC94C7EB45C6400C5BA3E43BDCDB064B25B18F9CA"
+        "sha256":  "32773DD9ADB6A84CCBAEE7D1BC71D147D15BCCA6DFD644487129320188D305B6"
     },
     {
         "path":  "WindowsFormsApplication1/FormModbusRtu.designer.cs",
@@ -245,7 +245,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/FormOmron.cs",
-        "sha256":  "F22ADEDC7EF3B955BB1DF2D54421B3CCB9F836611F87BE5C6CA77CA2BF94D658"
+        "sha256":  "DA10FCE84E8174BE98F20DEE179B72CBBC246B0B5B448BA96717B969974D94D3"
     },
     {
         "path":  "WindowsFormsApplication1/FormOmron.Designer.cs",
@@ -369,11 +369,11 @@
     },
     {
         "path":  "WindowsFormsApplication1/Core/Logging/AsyncFileLogger.cs",
-        "sha256":  "5D525A456D0F2FDA03AA2A280639C8CAB518CD243EC2943F24253B33F24AE7C1"
+        "sha256":  "560B8A332A2799A51CB64961CB60EAAF11081E4BF99A80EC505394E25F824BF5"
     },
     {
         "path":  "WindowsFormsApplication1/Core/Logging/ILogger.cs",
-        "sha256":  "99484AA0F772C7E5F329333F70CB0BA254455F82CE75E971576D3168AC36DB28"
+        "sha256":  "B56342A229CB9F6ED3DC4DE34EC45B8348C50AD4B20E7E405D7E5F11B566459C"
     },
     {
         "path":  "WindowsFormsApplication1/Core/Logging/Log.cs",
@@ -469,7 +469,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/FormCommManager.cs",
-        "sha256":  "06EC1CE3FC4C8B8FBF9D4D6441CE704BC41919F1A019C38477FD7CF14084152B"
+        "sha256":  "47FAC3B9705458A8FDA452544BE6F4754E0ABEFDA2ADCD24B86EF65DEF40E9FC"
     },
     {
         "path":  "WindowsFormsApplication1/Services/FormCommManager.Designer.cs",
@@ -649,7 +649,7 @@
     },
     {
         "path":  "WindowsFormsApplication1.Tests/RunLogWriteDateTests.cs",
-        "sha256":  "BC7EE62D60C8E606DBD4EE3F288E2FF68CC293005868272FF313EFC9047771F8"
+        "sha256":  "0B9983F569BD119795E59446294AA3800AB8A445728A951439DEE53A1D7CDCC4"
     },
     {
         "path":  "WindowsFormsApplication1.Tests/WindowsFormsApplication1.Tests.csproj",

@@ -5,7 +5,7 @@ namespace WindowsFormsApplication1
 {
     internal static class BuildInfo
     {
-        public const string Version = "2026.11.27+46c6148";
-        public const string BuildTime = "2026-11-27 14:38:28";
+        public const string Version = "2026.12.04+459906f";
+        public const string BuildTime = "2026-12-04 09:21:56";
     }
 }
