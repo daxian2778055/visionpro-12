@@ -17,6 +17,19 @@ namespace WindowsFormsApplication1
         public const int SchemeSameValueRetryIntervalMs = 5000;
 
         /// <summary>
+        /// ★方案切换返回值是否“已配置”（2026-12-08 现场口径）：
+        /// 空 / “无” / “（无绑定）” = 未配置 → 切型成功后不回执；
+        /// 其余（含 "0"）都是有效返回值 → 必须把该值写回切换通道。
+        /// 注意：不能用 <see cref="CommCameraGuard.IsBoundValue"/> 判断——那套口径把 "0" 当“未绑定哨兵”，
+        /// 用在这里会把用户明确配置的返回值 0 当成没配，导致“切型成功但触发寄存器不归零”。
+        /// </summary>
+        public static bool IsSchemeReturnValueSet(string value)
+        {
+            value = Clean(value);
+            return value.Length > 0 && value != "无" && value != "（无绑定）";
+        }
+
+        /// <summary>
         /// ★R11（第25轮）：读结果文本是否为“读取失败”文案（DemoUtils.ReadResultRender1 失败时输出
         /// “Read Failed”/“not corrent”）。失败文案不能当作 PLC 值参与触发/切型判定，
         /// 否则网络抖动会造成同值重复触发 + 每圈向 PLC 反复回写反馈。

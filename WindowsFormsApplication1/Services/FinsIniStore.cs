@@ -102,7 +102,10 @@ namespace WindowsFormsApplication1
                 {
                     CameraNo = n,
                     Chufa = ini.ReadString(csec, "chufa", " ").Replace("\0", ""),
-                    Fanhuizhi = ini.ReadString(csec, "fanhuizhi", "0").Replace("\0", ""),
+                    // ★2026-12-08：相机13（方案切换）的“返回值”未配置时保持空串——空=不回执；
+                    //   原缺省 "0" 会让“从未配置”看起来像“配置了返回 0”，与现场“没设置时就没有返回值”的约定相反。
+                    //   相机 1..12 的反馈返回值语义不变（缺省仍为 "0"）。
+                    Fanhuizhi = ini.ReadString(csec, "fanhuizhi", n == 13 ? "" : "0").Replace("\0", ""),
                     Fanhuien = ini.ReadBool(csec, "fanhuien", false),
                     Fankui = ini.ReadString(csec, "fankui", "0").Replace("\0", ""),
                     Chukufangshi = ini.ReadString(csec, "chukufangshi", "相等").Replace("\0", ""),

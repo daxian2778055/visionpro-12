@@ -290,6 +290,7 @@ namespace WindowsFormsApplication1
             // 连接 1 不能像连接 2~4 那样在 FormCommManager 提前拦截，故在此统一兜底。
             bool commBlocked = _linkId >= 1 && ModbusTcpIniStore.Load(wdini, _linkId) != null
                 && (CommCameraGuard.CheckStartupModbusTcp(wdini, _linkId) != null);
+            _startupCommBlocked = commBlocked;   // ★2026-12-08：供“使能”处理器在本次运行内拒绝绕过门禁
 
             var cfg = ModbusTcpIniStore.Load(wdini, _linkId);
             if (cfg != null && !_runtimes.ContainsKey(_linkId) && !commBlocked)
@@ -410,7 +411,7 @@ namespace WindowsFormsApplication1
             for (int i = 0; i < 13; i++)
             {
                 string temp_jian = wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chufa", " ").Replace("\0", "");
-                camera_dic.Add(i + 1, new string[] { temp_jian, wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "fanhuizhi", "0").Replace("\0", ""), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "fanhuien", "false").Replace("\0", "").Trim().ToLowerInvariant(), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "fankui", "0").Replace("\0", ""), "无", "无", wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chukufangshi", "相等").Replace("\0", ""), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chufazhi1", "").Replace("\0", ""), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chufazhi2", "").Replace("\0", "") });
+                camera_dic.Add(i + 1, new string[] { temp_jian, wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "fanhuizhi", i + 1 == 13 ? "" : "0").Replace("\0", ""), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "fanhuien", "false").Replace("\0", "").Trim().ToLowerInvariant(), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "fankui", "0").Replace("\0", ""), "无", "无", wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chukufangshi", "相等").Replace("\0", ""), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chufazhi1", "").Replace("\0", ""), wdini.ReadString(ModbusTcpIniStore.CameraSection(_linkId, i + 1), "chufazhi2", "").Replace("\0", "") });
 
                 if (!fins_zuhe.ContainsKey(temp_jian))
                 {
@@ -624,11 +625,15 @@ namespace WindowsFormsApplication1
                     }
                     catch { }
                 }
-                if (!commBlocked) chushihua = true;
             });
+            // ★方案切换配置持久化修复（2026-12-08）：chushihua 语义是“界面初始化完成、允许回写 ini”，
+            //   必须与“通讯是否被相机归属门禁拦截(commBlocked)”解耦，也不能延迟到后台 Task 的 1 秒后：
+            //   原实现在 commBlocked 时永远不置真、正常时也有约 1 秒窗口——期间对方案切换/切型表的修改全部静默丢弃。
+            //   此处所有载入赋值均已完成，立即置真不会再把载入过程写盘。
+            chushihua = true;
             // 初始化完成：使能开则锁定参数控件（运行期使能开不容许修改参数，杜绝热改冲突）
             SetParamControlsEnabled(!fins_en);
-            // ★心跳：UI 线程创建 1s 定时器（chushihua 在后台 Task 里置 true，故定时器在此处挂载）
+            // ★心跳：UI 线程创建 1s 定时器（chushihua 已在上方同步置 true，定时器回调可立即安全回写）
             StartHeartbeatTimer();
         }
 
@@ -1245,6 +1250,13 @@ namespace WindowsFormsApplication1
         decimal lunxun_time = 0;
         // ★P2：线程池线程（InitializeForm 末尾 Task.Run）写 true，轮询线程（Fins_duxie）读；加 volatile 保证跨线程可见性
         public volatile bool chushihua = false;
+
+        /// <summary>★2026-12-08：启动时被“同协议相机归属”门禁拦下（仅本次运行有效）。
+        /// 这类连接不自动建链，但允许修改配置（chushihua 已与 commBlocked 解耦）；
+        /// 本次运行内禁止直接使能，避免绕过门禁与另一条连接争同一台相机，修正后重启即可。</summary>
+        private bool _startupCommBlocked;
+        /// <summary>回退“使能”勾选时的重入抑制。</summary>
+        private bool _suppressEnableChange;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> _triggerLatch = new System.Collections.Concurrent.ConcurrentDictionary<int, bool>();
 
         // ★P1-3 相机13：空读值不参与切型判定；成功受理后忽略自己写回的返回值(ACK)回声；
@@ -1429,9 +1441,28 @@ namespace WindowsFormsApplication1
 
         private void checkBox2_CheckedChanged(object sender, EventArgs e)
         {
+            if (_suppressEnableChange) return;
             if (chushihua)
             {
                 bool en = checkBox2.CheckState == CheckState.Checked;
+                // ★2026-12-08：启动时被“同协议相机归属”门禁拦下的连接，本次运行内禁止直接使能
+                //   （否则绕过门禁，与另一条连接同时驱动同一台相机）。配置仍可修改落盘，修正后重启即可。
+                if (en && _startupCommBlocked)
+                {
+                    Log("使能被拒绝：启动时本连接绑定了被同协议其它连接占用的相机，请修正绑定后重启软件");
+                    MessageBox.Show("本连接在启动时因“同一相机被同协议其它连接占用”被拦下，本次运行内不能直接使能。\r\n\r\n请先修正相机绑定，重新启动软件后再使能。",
+                        "相机归属冲突", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    _suppressEnableChange = true;
+                    try
+                    {
+                        checkBox2.CheckState = CheckState.Unchecked;
+                        fins_en = false;
+                        wdini.WriteString(ModbusTcpIniStore.ConnSection(_linkId), "modbus_en", "False");
+                    }
+                    finally { _suppressEnableChange = false; }
+                    SetParamControlsEnabled(true);
+                    return;
+                }
                 fins_en = en;
                 wdini.WriteString(ModbusTcpIniStore.ConnSection(_linkId), "modbus_en", fins_en.ToString());
                 if (!en)
@@ -1619,7 +1650,11 @@ namespace WindowsFormsApplication1
         public bool WriteSchemeSwitchAck(int linkId)
         {
             var host = ResolveLinkHost(linkId);
-            if (host == null) return false;
+            if (host == null)
+            {
+                Log("方案切换回执跳过：连接" + linkId + " 未注册（可能已删除或未初始化）");
+                return false;
+            }
             return host.WriteCamera13SwitchAck();
         }
 
@@ -1695,29 +1730,59 @@ namespace WindowsFormsApplication1
         {
             try
             {
-                if (!fins_en || !chushihua) return false;
+                // ★2026-12-08：不再用 chushihua 做门控（它是界面初始化标志，不是通讯就绪标志），少一条静默分支。
+                if (!fins_en)
+                {
+                    Log("方案切换回执跳过：Modbus-TCP 未使能");
+                    return false;
+                }
                 string[] c13;
-                if (!camera_dic.TryGetValue(13, out c13)) return false;
-                if (c13[2] != "true") return false;        // 未启用（返回值/切型使能）
-                if (c13[0].Contains("无")) return false;    // 未绑定切换通道
-                if (c13[1].Contains("无")) return false;    // 未配置返回值 → 不回执
+                if (!camera_dic.TryGetValue(13, out c13))
+                {
+                    Log("方案切换回执跳过：相机13配置行缺失");
+                    return false;
+                }
+                if (c13[2] != "true")
+                {
+                    Log("方案切换回执跳过：未勾选“启用方案切换”（界面右上角 10 复选框）");
+                    return false;
+                }
+                string switchChannel = (c13[0] ?? "").Replace("\0", "").Trim();
+                if (switchChannel.Length == 0 || switchChannel.Contains("无"))
+                {
+                    Log("方案切换回执跳过：未绑定“切换”通道");
+                    return false;
+                }
+                // ★2026-12-08 现场口径：返回值空/“无” = 未配置 → 不回执；"0" 是有效值 → 必须写回。
+                string ackValue = (c13[1] ?? "").Replace("\0", "").Trim();
+                if (!CommTriggerHelper.IsSchemeReturnValueSet(ackValue))
+                {
+                    Log("方案切换回执跳过：未配置返回值（空/无）");
+                    return false;
+                }
                 foreach (var par in fins_dic)
                 {
-                    if (par.Value[0] != c13[0]) continue;
+                    if (par.Value[0] != switchChannel) continue;
                     int xuanzhong_temp = 0;
                     string fins_temp = "";
+                    bool writeOk;
                     // ★与心跳/失败回执的“设[4][5]+写出”互斥：防两组槽值交叠后发错通道
                     lock (_ioSync)
                     {
-                        c13[4] = c13[1];
-                        c13[5] = c13[0];
-                        WriteTriggerFanhuizhi(par.Value, c13[1], ref xuanzhong_temp, ref fins_temp);
+                        c13[4] = ackValue;
+                        c13[5] = switchChannel;
+                        writeOk = WriteTriggerFanhuizhi(par.Value, ackValue, ref xuanzhong_temp, ref fins_temp);
                         c13[5] = "无"; // 写后清待写标记，避免后续 xie() 误写
                     }
-                    Log("方案切换成功，已回执切换通道 " + c13[0] + " = " + c13[1]);
-                    return true;
+                    if (writeOk)
+                    {
+                        Log("方案切换成功，已回执切换通道 " + switchChannel + " = " + ackValue);
+                        return true;
+                    }
+                    Log("方案切换回执写入失败（PLC 侧靠超时判 NG）：通道 " + switchChannel + " = " + ackValue + "；" + fins_temp);
+                    return false;
                 }
-                Log("切换回执失败:未找到切换通道对应的数据块 " + c13[0]);
+                Log("切换回执失败:未找到切换通道对应的数据块 " + switchChannel);
                 return false;
             }
             catch (Exception ex)
@@ -1727,7 +1792,8 @@ namespace WindowsFormsApplication1
             }
         }
 
-        private void WriteTriggerFanhuizhi(string[] parValue, string fanhuizhi, ref int xuanzhong_temp, ref string fins_temp)
+        /// <returns>★2026-12-08：是否全部写入成功。原实现无返回值，回执调用方无法得知底层写失败，仍记“已回执”。</returns>
+        private bool WriteTriggerFanhuizhi(string[] parValue, string fanhuizhi, ref int xuanzhong_temp, ref string fins_temp)
         {
             // ★BUG1：重连进行中（_reconnecting!=0）socket 正被 ConnectClose/ConnectServer 操作，
             //   此刻写会与重连抢同一 socket → 写脏数据/抛异常。与轮询读、手动读共用同一道 _reconnecting 门控。
@@ -1736,7 +1802,7 @@ namespace WindowsFormsApplication1
                 // ★F7 修复（2026-09-20）：原实现静默 return——重连期间的触发回执写被无声丢弃，
                 //   现场只见"PLC 没收到回执"却无日志线索。补日志。
                 try { Log("重连中，触发回执写被跳过（PLC 侧靠超时判 NG）: " + fanhuizhi); } catch { }
-                return;
+                return false;
             }
             lock (_ioSync)   // ★ I/O 串行：与 xie()/回执写互斥，防同一 Hsl 客户端并发写
             {
@@ -1753,7 +1819,15 @@ namespace WindowsFormsApplication1
                 WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
                     "[ModbusTCP-回执配置非法]", m => Log(m),
                     "触发回执配置非法（地址=\"" + parValue[1] + "\" 长度=\"" + parValue[2] + "\"），已跳过本次写回", 5000);
-                return;
+                return false;
+            }
+            // ★2026-12-08：格式不在支持集合时原实现记“已回执”却一个字节都没写——现场表现为寄存器不归零。
+            if (_fmt != "int" && _fmt != "string" && _fmt != "long" && _fmt != "float")
+            {
+                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                    "[ModbusTCP-回执格式不支持]", m => Log(m),
+                    "触发回执数据块格式不支持（格式=\"" + _fmt + "\"，仅 int/string/long/float），已跳过本次写回", 5000);
+                return false;
             }
             short valShort = 0;
             int valInt = 0;
@@ -1765,36 +1839,42 @@ namespace WindowsFormsApplication1
                 WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
                     "[ModbusTCP-回执值非法]", m => Log(m),
                     "触发回执值无法按 " + _fmt + " 解析（值=\"" + fanhuizhi + "\"），已跳过本次写回", 5000);
-                return;
+                return false;
             }
             int addrBase = (int)address_qishi;
+            bool writeAllOk = true;   // ★2026-12-08：任一寄存器写失败即整体失败，供调用方如实记录回执结果
             for (int j = 0; j < blockLen; j++)
             {
                 if (_fmt == "int")
                 {
                     xuanzhong_temp = baseAddr - addrBase + j;
-                    DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), valShort), (baseAddr + j).ToString(), out fins_temp);
+                    if (!DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), valShort), (baseAddr + j).ToString(), out fins_temp))
+                        writeAllOk = false;
                     CommGridHelper.SetPollCell(_gridUi, fins_data, xuanzhong_temp, fins_temp);
                 }
                 else if (_fmt == "string")
                 {
                     xuanzhong_temp = baseAddr - addrBase + j;
-                    DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), fanhuizhi), (baseAddr + j).ToString(), out fins_temp);
+                    if (!DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), fanhuizhi), (baseAddr + j).ToString(), out fins_temp))
+                        writeAllOk = false;
                     CommGridHelper.SetPollCell(_gridUi, fins_data, xuanzhong_temp, fins_temp);
                 }
                 else if (_fmt == "long" && j % 2 == 0)
                 {
                     xuanzhong_temp = baseAddr - addrBase + j;
-                    DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), valInt), (baseAddr + j).ToString(), out fins_temp);
+                    if (!DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), valInt), (baseAddr + j).ToString(), out fins_temp))
+                        writeAllOk = false;
                     CommGridHelper.SetPollCell(_gridUi, fins_data, xuanzhong_temp, fins_temp);
                 }
                 else if (_fmt == "float" && j % 2 == 0)
                 {
                     xuanzhong_temp = baseAddr - addrBase + j;
-                    DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), valFloat), (baseAddr + j).ToString(), out fins_temp);
+                    if (!DemoUtils.WriteResultRender1(() => busTcpClient.Write((baseAddr + j).ToString(), valFloat), (baseAddr + j).ToString(), out fins_temp))
+                        writeAllOk = false;
                     CommGridHelper.SetPollCell(_gridUi, fins_data, xuanzhong_temp, fins_temp);
                 }
             }
+            return writeAllOk;
             }
         }
 
@@ -2041,8 +2121,10 @@ namespace WindowsFormsApplication1
                                                                         qiehuanzhong = 0;
                                                                         Log("切型事件派发异常(已复位切换标志): " + exSw.Message);
                                                                     }
+                                                                    // 成功受理后登记预期的 ACK 回声值（返回值由主窗切型完成后写回本通道）。
+                                                                    // 未配置返回值（空/“无”）或返回值与请求值相同则不登记；"0" 是有效返回值，必须登记。
                                                                     string ackVal = (camera_dic[13][1] ?? "").Replace("\0", "").Trim();
-                                                                    if (dispatchOk && ackVal.Length > 0 && !ackVal.Contains("无") && ackVal != schemeVal)
+                                                                    if (dispatchOk && CommTriggerHelper.IsSchemeReturnValueSet(ackVal) && ackVal != schemeVal)
                                                                         _schemeAckEchoValue = ackVal;
                                                                 }
                                                             else
@@ -2843,19 +2925,45 @@ namespace WindowsFormsApplication1
         }
 
         /// <summary>载入后同步一次并挂 TextChanged（均在 UI 线程），之后缓存随输入实时更新。</summary>
+        /// <remarks>★2026-12-08 持久化修复：原实现只更新内存快照，落盘要另外点“保存”；
+        /// 不点保存则重启后切型表为空。现改为逐行改完即写 ini，与同页其它参数一致。</remarks>
         private void AttachSchemeCache()
         {
             SyncSchemeCache();
-            foreach (TextBox tb in new[]
+            TextBox[] trigBoxes =
             {
                 textBox40, textBox39, textBox38, textBox37, textBox36, textBox35, textBox34, textBox33,
-                textBox46, textBox47, textBox48, textBox49,
+                textBox46, textBox47, textBox48, textBox49
+            };
+            TextBox[] pathBoxes =
+            {
                 textBox25, textBox26, textBox28, textBox27, textBox32, textBox31, textBox30, textBox29,
                 textBox50, textBox51, textBox52, textBox53
-            })
+            };
+            for (int i = 0; i < 12; i++)
             {
-                if (tb != null) tb.TextChanged += (s, ev) => SyncSchemeCache();
+                int no = i + 1;
+                TextBox trigBox = trigBoxes[i];
+                if (trigBox != null)
+                    trigBox.TextChanged += (s, ev) => { SyncSchemeCache(); SaveSchemeChangeRow(no, trigBox.Text); };
+                TextBox pathBox = pathBoxes[i];
+                if (pathBox != null)
+                    pathBox.TextChanged += (s, ev) => { SyncSchemeCache(); SaveSchemePathRow(no, pathBox.Text); };
             }
+        }
+
+        /// <summary>切型串逐行落盘（键 1..12 到 [change]/[change_modbustcpN]）。载入阶段 chushihua=false 时不写。</summary>
+        private void SaveSchemeChangeRow(int no, string value)
+        {
+            if (!chushihua) return;
+            wdini.WriteString(ModbusTcpIniStore.ChangeSection(_linkId), no.ToString(), value ?? "");
+        }
+
+        /// <summary>方案路径逐行落盘（键 1..12 到 [path]/[path_modbustcpN]）。</summary>
+        private void SaveSchemePathRow(int no, string value)
+        {
+            if (!chushihua) return;
+            wdini.WriteString(ModbusTcpIniStore.PathSection(_linkId), no.ToString(), value ?? "");
         }
 
         private int qiehuan(string aa)
