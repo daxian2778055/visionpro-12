@@ -169,7 +169,8 @@ namespace WindowsFormsApplication1
             return host.WriteCamera13SwitchAck();
         }
 
-        private bool WriteCamera13SwitchAck()
+        /// <param name="sameScheme">★2026-12-08：true = 请求方案与当前方案相同（不切换，仅回写返回值）。仅影响日志口径。</param>
+        private bool WriteCamera13SwitchAck(bool sameScheme = false)
         {
             try
             {
@@ -188,7 +189,8 @@ namespace WindowsFormsApplication1
                 }
                 if (c13[2] != "true")
                 {
-                    Log("方案切换回执跳过：未勾选“启用方案切换”（界面右上角 10 复选框）");
+                    // ★2026-12-08 统一口径：该勾选与相机 1~12 的“反馈使能”同义——勾上才允许回写返回值。
+                    Log("方案切换回执跳过：未勾选“返回值”（相机13 反馈使能）");
                     return false;
                 }
                 string switchChannel = (c13[0] ?? "").Replace("\0", "").Trim();
@@ -222,7 +224,16 @@ namespace WindowsFormsApplication1
                     //   现在失败如实记日志（含 FINS 返回的原因），便于判断是地址/格式/网络问题。
                     if (writeOk)
                     {
-                        Log("方案切换成功，已回执切换通道 " + switchChannel + " = " + ackValue);
+                        // ★2026-12-08：写成功即登记回声，防同一返回值被下一轮读回当成新的切型请求。
+                        //   与请求值相同的返回值不登记（否则会吞掉 PLC 下一次真实请求）。
+                        if (_schemeLastRequestValue == null || ackValue != _schemeLastRequestValue)
+                            _schemeAckEchoValue = ackValue;
+                        if (sameScheme)
+                            WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                "[方案回执-同方案成功]", m => Log(m),
+                                "请求方案与当前方案相同，未切换，已回写返回值：通道 " + switchChannel + " = " + ackValue, 5000);
+                        else
+                            Log("方案切换成功，已回执切换通道 " + switchChannel + " = " + ackValue);
                         return true;
                     }
                     Log("方案切换回执写入失败（PLC 侧靠超时判 NG）：通道 " + switchChannel + " = " + ackValue + "；" + fins_temp);
@@ -1191,9 +1202,10 @@ namespace WindowsFormsApplication1
         //   ③ 同值请求做 5 秒重试限流（CommTriggerHelper.SchemeSameValueRetryIntervalMs）：
         //      切型失败/回执被抑制时不会每圈重试风暴，5 秒后仍允许 PLC 用同值重试；
         //      值一旦变化立即放行；成功后的重复事件另由 qiehuanzhong 与主窗“同路径不切”兜底。
-        private string _schemeAckEchoValue;
+        private volatile string _schemeAckEchoValue;
         private string _schemeLastRequestValue;
         private int _schemeLastRequestTick = int.MinValue;
+        private int _schemeSameAckTick; // ★2026-12-08：请求=当前方案时直接回执的节流时戳（SchemeSameAckIntervalMs）
         private int _lastTrigReadFailLogTick; // ★R11：读失败跳过触发判定的限流日志时戳
         private int _commFailCount = 0;
         private int _reconnecting = 0;
@@ -1908,9 +1920,9 @@ namespace WindowsFormsApplication1
                                             {
                                                 if (pap.Value[0] == par.Value[0])
                                                 {
-                                                    // ★C4 修复：与主窗"使能"门控对称——未启用切型功能时轮询侧不置锁/不发事件，
-                                                    //   避免"置了锁却因主窗使能条件不满足而不切换 → 该连接切型永久锁死"。
-                                                    if (pap.Key == 13 && qiehuanzhong == 0 && pap.Value.Length > 2 && pap.Value[2] == "true")
+                                                    // ★2026-12-08：触发切换只看“切换通道是否分配”（能匹配到本数据块即已分配），
+                                                    //   不再要求“返回值”勾选；勾选只决定切型成功/同方案时是否回写返回值。
+                                                    if (pap.Key == 13 && qiehuanzhong == 0)
                                                     {
                                                         // ★P1-3：空值不参与切型（历史“重复空事件”根因）；自己写回的 ACK 回声跳过。
                                                         string schemeVal = shuju_temp.Replace("\0", "").Trim();
@@ -1926,6 +1938,49 @@ namespace WindowsFormsApplication1
                                                             _schemeLastRequestValue = null;   // ACK 后允许同值立即发起下一次请求（PLC 重发同一方案）
                                                             continue;
                                                         }
+                                                        // ★2026-12-08 防呆（现场：客户一直写同一个方案号，触发寄存器永远不归零）：
+                                                        //   请求方案 == 当前方案 → 不切换，直接回写返回值（与拍照一致：勾选“返回值”才写）。
+                                                        //   此判断放在 5 秒同值限流之前——PLC 每圈重写同值时也必须能拿到回执；
+                                                        //   写入用 200ms 节流 + 回声登记，防刷写风暴与自吞。
+                                                        int schemeHit = qiehuan(schemeVal);
+                                                        if (schemeHit == 1 && PathLayout.SchemePathEquals(CommTriggerHelper.CurrentSchemePath, lujing))
+                                                        {
+                                                            // 只登记“最近请求值”，不刷新 5 秒限流时戳：同方案请求不应拖慢
+                                                            // 之后真正需要切换时的重试（限流时戳由下方切换分支维护）。
+                                                            _schemeLastRequestValue = schemeVal;
+                                                            string sameAckVal = (camera_dic[13][1] ?? "").Replace("\0", "").Trim();
+                                                            if (camera_dic[13][2] != "true")
+                                                            {
+                                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                                                    "[方案回执-同方案]", m => Log(m),
+                                                                    "请求方案[" + schemeVal + "]与当前方案相同；未勾选返回值，不回写", 5000);
+                                                            }
+                                                            else if (!CommTriggerHelper.IsSchemeReturnValueSet(sameAckVal))
+                                                            {
+                                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                                                    "[方案回执-同方案]", m => Log(m),
+                                                                    "请求方案[" + schemeVal + "]与当前方案相同；返回值未配置（空/无），不回写", 5000);
+                                                            }
+                                                            else if (sameAckVal == schemeVal)
+                                                            {
+                                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                                                    "[方案回执-同方案]", m => Log(m),
+                                                                    "请求方案[" + schemeVal + "]与当前方案相同；返回值与请求值相同，写回无意义（请把返回值设为复位值，如 0）", 5000);
+                                                            }
+                                                            else
+                                                            {
+                                                                int sameNow = Environment.TickCount;
+                                                                if (unchecked(sameNow - _schemeSameAckTick) >= CommTriggerHelper.SchemeSameAckIntervalMs)
+                                                                {
+                                                                    _schemeSameAckTick = sameNow;
+                                                                    // 回声登记在写入成功分支内完成（同一轮询线程，写后登记即可，无竞态；
+                                                                    // 写失败不登记，避免把 PLC 后续真正的 0 值请求误吞一次）。
+                                                                    WriteCamera13SwitchAck(true);
+                                                                }
+                                                            }
+                                                            continue;
+                                                        }
+
                                                         // 同值重试限流：值变化立即放行；同值 5s 内不重复派发，防失败时每圈重试风暴。
                                                         int schemeNow = Environment.TickCount;
                                                         if (schemeVal == _schemeLastRequestValue
@@ -1934,7 +1989,7 @@ namespace WindowsFormsApplication1
                                                         _schemeLastRequestValue = schemeVal;
                                                         _schemeLastRequestTick = schemeNow;
 
-                                                        if (qiehuan(schemeVal) == 1)
+                                                        if (schemeHit == 1)
                                                         {
                                                                 if (File.Exists(lujing.Replace("\0", "")))
                                                                 {

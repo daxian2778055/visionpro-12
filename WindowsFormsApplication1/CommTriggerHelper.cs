@@ -17,6 +17,26 @@ namespace WindowsFormsApplication1
         public const int SchemeSameValueRetryIntervalMs = 5000;
 
         /// <summary>
+        /// ★2026-12-08（现场反馈“客户一直写同一个方案号”）：请求方案与当前方案相同时不切换，
+        /// 直接在轮询侧回写返回值；这是该回写的最小间隔（毫秒），防 PLC 每圈重写同值造成刷写风暴。
+        /// 200ms 远小于产线节拍，又足以保护通讯口/UI 线程。
+        /// </summary>
+        public const int SchemeSameAckIntervalMs = 200;
+
+        private static volatile string _currentSchemePath = "";
+
+        /// <summary>
+        /// ★2026-12-08：当前已生效的方案路径（全系统一份，由主界面 path_1 的每次赋值同步过来）。
+        /// 用途：协议轮询判断“PLC 请求的方案 == 当前方案”时直接回写返回值，不再要求重复切换。
+        /// 空串表示尚未加载任何方案（此时不判定同方案，保持首次切换行为）。
+        /// </summary>
+        public static string CurrentSchemePath
+        {
+            get { return _currentSchemePath ?? ""; }
+            set { _currentSchemePath = value ?? ""; }
+        }
+
+        /// <summary>
         /// ★方案切换返回值是否“已配置”（2026-12-08 现场口径）：
         /// 空 / “无” / “（无绑定）” = 未配置 → 切型成功后不回执；
         /// 其余（含 "0"）都是有效返回值 → 必须把该值写回切换通道。

@@ -476,7 +476,21 @@ namespace WindowsFormsApplication1
         CogJobIndependent myIndependentJob10;
         CogJobIndependent myIndependentJob11;
         CogJobIndependent myIndependentJob12;
-        string path_1;
+        private string _path1;
+        /// <summary>
+        /// 当前生效的方案路径。★2026-12-08：改为属性并在每次赋值时同步到
+        /// <see cref="CommTriggerHelper.CurrentSchemePath"/>，供各协议轮询判断
+        /// “PLC 请求的方案 == 当前方案”时直接回写返回值（不重复切换）。
+        /// </summary>
+        string path_1
+        {
+            get { return _path1; }
+            set
+            {
+                _path1 = value;
+                CommTriggerHelper.CurrentSchemePath = value;
+            }
+        }
         Stopwatch timewatch2;
         Stopwatch timewatch1;
         /// <summary>运行启动完成后才允许通讯/软触发拍照，避免开软件瞬间误触发（已收口到 JobService.CommTriggerArmed）。</summary>
@@ -10171,39 +10185,31 @@ namespace WindowsFormsApplication1
                 }
                 else if (path_1 != _comm.Omron.lujing.Replace("\0", "") && qiehuanzhong == 0)
                 {
-                    if (_comm.Omron.camera_dic[13][2] == "true")
+                    // ★2026-12-08：触发切换不再要求勾选“返回值”（勾选只决定切型成功/同方案时是否回写），
+                    //   只要切换通道已分配、请求值能映射到方案且路径不同，就执行切换。
+                    // ★M4：回执来源随调用参数传递（连接 1=FINS）
+                    int ackProto = 1;
+                    int ackLinkId = e.LinkId;
+                    Task.Run(() =>
                     {
-                        // ★M4：回执来源随调用参数传递（连接 1=FINS）
-                        int ackProto = 1;
-                        int ackLinkId = e.LinkId;
-                        Task.Run(() =>
+                        try
                         {
-                            try
-                            {
-                                // 方案切换涉及大量 UI 操作，收口到 UI 线程执行（原在后台线程直接操作控件）
-                                if (InvokeRequired)
-                                    Invoke(new Action(() => xinghao_qiehuan(_comm.Omron.lujing.Replace("\0", ""), ackProto, ackLinkId)));
-                                else
-                                    xinghao_qiehuan(_comm.Omron.lujing.Replace("\0", ""), ackProto, ackLinkId);
-                            }
-                            finally
-                            {
-                                // 无论成功失败都复位，防止该通道切换被永久锁死
-                                _comm.Omron.qiehuanzhong = 0;
-                            }
-                        });
-                    }
-                    else
-                    {
-                        // ★C4 修复：轮询侧命中切型已置 qiehuanzhong=1 并发了事件，但"使能"非 true 时
-                        //   原实现既不建 Task 也不复位 → 该连接 qiehuanzhong 永久 1，TrySchemeSwitch 恒 false、
-                        //   该通道切型静默死。与使能门控对称：未启用切换功能就释放请求锁。
-                        _comm.Omron.qiehuanzhong = 0;
-                    }
+                            // 方案切换涉及大量 UI 操作，收口到 UI 线程执行（原在后台线程直接操作控件）
+                            if (InvokeRequired)
+                                Invoke(new Action(() => xinghao_qiehuan(_comm.Omron.lujing.Replace("\0", ""), ackProto, ackLinkId)));
+                            else
+                                xinghao_qiehuan(_comm.Omron.lujing.Replace("\0", ""), ackProto, ackLinkId);
+                        }
+                        finally
+                        {
+                            // 无论成功失败都复位，防止该通道切换被永久锁死
+                            _comm.Omron.qiehuanzhong = 0;
+                        }
+                    });
                 }
                 else
                 {
-                    // 同路径或切换中：不触发切换，也无需预置回执（fins_xie 无消费者），只复位切换锁
+                    // 同路径或切换中：不触发切换（同方案的“不切换直接回写返回值”已在轮询侧完成），只复位切换锁
                     _comm.Omron.qiehuanzhong = 0;
                 }
             }
@@ -10293,33 +10299,26 @@ namespace WindowsFormsApplication1
                 }
                 else if (path_1 != _comm.Modbustcp.lujing.Replace("\0", "") && qiehuanzhong == 0)
                 {
-                    if (_comm.Modbustcp.camera_dic[13][2] == "true")
+                    // ★2026-12-08：触发切换不再要求勾选“返回值”（勾选只决定是否回写），只要通道已分配且路径不同就切换。
+                    // ★M4：回执来源随调用参数传递（连接 1=ModbusTCP）
+                    int ackProto = 2;
+                    int ackLinkId = e.LinkId;
+                    Task.Run(() =>
                     {
-                        // ★M4：回执来源随调用参数传递（连接 1=ModbusTCP）
-                        int ackProto = 2;
-                        int ackLinkId = e.LinkId;
-                        Task.Run(() =>
+                        try
                         {
-                            try
-                            {
-                                // 方案切换涉及大量 UI 操作，收口到 UI 线程执行（原在后台线程直接操作控件）
-                                if (InvokeRequired)
-                                    Invoke(new Action(() => xinghao_qiehuan(_comm.Modbustcp.lujing.Replace("\0", ""), ackProto, ackLinkId)));
-                                else
-                                    xinghao_qiehuan(_comm.Modbustcp.lujing.Replace("\0", ""), ackProto, ackLinkId);
-                            }
-                            finally
-                            {
-                                // 无论成功失败都复位，防止该通道切换被永久锁死
-                                _comm.Modbustcp.qiehuanzhong = 0;
-                            }
-                        });
-                    }
-                    else
-                    {
-                        // ★C4 修复（同 FINS）：使能非 true 时释放请求锁，防该通道 qiehuanzhong 永久 1
-                        _comm.Modbustcp.qiehuanzhong = 0;
-                    }
+                            // 方案切换涉及大量 UI 操作，收口到 UI 线程执行（原在后台线程直接操作控件）
+                            if (InvokeRequired)
+                                Invoke(new Action(() => xinghao_qiehuan(_comm.Modbustcp.lujing.Replace("\0", ""), ackProto, ackLinkId)));
+                            else
+                                xinghao_qiehuan(_comm.Modbustcp.lujing.Replace("\0", ""), ackProto, ackLinkId);
+                        }
+                        finally
+                        {
+                            // 无论成功失败都复位，防止该通道切换被永久锁死
+                            _comm.Modbustcp.qiehuanzhong = 0;
+                        }
+                    });
                 }
                 else
                 {
@@ -10407,33 +10406,26 @@ namespace WindowsFormsApplication1
                 }
                 else if (path_1 != _comm.ModbusRtu.lujing.Replace("\0", "") && qiehuanzhong == 0)
                 {
-                    if (_comm.ModbusRtu.camera_dic[13][2] == "true")
+                    // ★2026-12-08：触发切换不再要求勾选“返回值”（勾选只决定是否回写），只要通道已分配且路径不同就切换。
+                    // ★M4：回执来源随调用参数传递（连接 1=ModbusRTU）
+                    int ackProto = 3;
+                    int ackLinkId = e.LinkId;
+                    Task.Run(() =>
                     {
-                        // ★M4：回执来源随调用参数传递（连接 1=ModbusRTU）
-                        int ackProto = 3;
-                        int ackLinkId = e.LinkId;
-                        Task.Run(() =>
+                        try
                         {
-                            try
-                            {
-                                // 方案切换涉及大量 UI 操作，收口到 UI 线程执行（原在后台线程直接操作控件）
-                                if (InvokeRequired)
-                                    Invoke(new Action(() => xinghao_qiehuan(_comm.ModbusRtu.lujing.Replace("\0", ""), ackProto, ackLinkId)));
-                                else
-                                    xinghao_qiehuan(_comm.ModbusRtu.lujing.Replace("\0", ""), ackProto, ackLinkId);
-                            }
-                            finally
-                            {
-                                // 无论成功失败都复位，防止该通道切换被永久锁死
-                                _comm.ModbusRtu.qiehuanzhong = 0;
-                            }
-                        });
-                    }
-                    else
-                    {
-                        // ★C4 修复（同 FINS/ModbusTCP）：使能非 true 时释放请求锁
-                        _comm.ModbusRtu.qiehuanzhong = 0;
-                    }
+                            // 方案切换涉及大量 UI 操作，收口到 UI 线程执行（原在后台线程直接操作控件）
+                            if (InvokeRequired)
+                                Invoke(new Action(() => xinghao_qiehuan(_comm.ModbusRtu.lujing.Replace("\0", ""), ackProto, ackLinkId)));
+                            else
+                                xinghao_qiehuan(_comm.ModbusRtu.lujing.Replace("\0", ""), ackProto, ackLinkId);
+                        }
+                        finally
+                        {
+                            // 无论成功失败都复位，防止该通道切换被永久锁死
+                            _comm.ModbusRtu.qiehuanzhong = 0;
+                        }
+                    });
                 }
                 else
                 {

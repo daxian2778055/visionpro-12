@@ -1686,7 +1686,8 @@ namespace WindowsFormsApplication1
             this.checkBox12.Name = "checkBox12";
             this.checkBox12.Size = new System.Drawing.Size(41, 21);
             this.checkBox12.TabIndex = 66;
-            this.checkBox12.Text = "10";
+            // ★2026-12-08：原文本误为 "10"（与相机10 的反馈框重名）。这里是相机13 的“返回值（反馈）使能”。
+            this.checkBox12.Text = "13";
             this.checkBox12.UseVisualStyleBackColor = true;
             this.checkBox12.CheckedChanged += new System.EventHandler(this.checkBox12_CheckedChanged);
             // 
