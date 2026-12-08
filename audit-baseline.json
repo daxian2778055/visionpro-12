@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "BDD1F16331FD5BB14C427E412C66236E09B18B2E32E176CD75759D3FD19AB412"
+        "sha256":  "7C13694B7A48F234D83CBFD8976C2739AD0F4323D21F29EC87D19E403903F3D7"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -77,7 +77,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/CommTriggerHelper.cs",
-        "sha256":  "7C40F40CBA3FA28846B6B7B228A77E8E6BA79A1DDF5519414CC24A247BBC300E"
+        "sha256":  "4BF2DB08B42EC4E8A69DE64054504A405FCDFD27B55D92BF58E148E4A885B538"
     },
     {
         "path":  "WindowsFormsApplication1/CommTriggerSource.cs",
@@ -121,7 +121,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
-        "sha256":  "60350AA2F0B513AC3F60C2A822B20B7DBA1CE5E735E83E35C0D5E467CCBA00D5"
+        "sha256":  "7CB4C326D008867B386E5B9342EB25397A432C681CA13FAE0087EDC1D40F1188"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
@@ -221,7 +221,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/FormModbus.cs",
-        "sha256":  "1080FD4A08BBC0EC62263D46D261D1F1CEC5AA88F72F48FF91546646EF9CB817"
+        "sha256":  "5468ED47B3A2419901BBBF3A342B45AD68C34EAC07661754DBF121EB94172407"
     },
     {
         "path":  "WindowsFormsApplication1/FormModbus.Designer.cs",
@@ -229,7 +229,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/FormModbusRtu.cs",
-        "sha256":  "32773DD9ADB6A84CCBAEE7D1BC71D147D15BCCA6DFD644487129320188D305B6"
+        "sha256":  "6171A196C60769B3AE6C0EE75CD9F44A2E06FFFDE2B59AB2CF69E377574CDAE9"
     },
     {
         "path":  "WindowsFormsApplication1/FormModbusRtu.designer.cs",
@@ -245,7 +245,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/FormOmron.cs",
-        "sha256":  "DA10FCE84E8174BE98F20DEE179B72CBBC246B0B5B448BA96717B969974D94D3"
+        "sha256":  "448B4E4C386E29C730CE50EA1E0E72F6D371A31A03CCAAD4373B673973519562"
     },
     {
         "path":  "WindowsFormsApplication1/FormOmron.Designer.cs",
@@ -453,7 +453,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/FinsIniStore.cs",
-        "sha256":  "F2DA13F17AEC811F901C2316AD9F630FA47880FC62BED34FAA5606450D36DFD8"
+        "sha256":  "B8B6FFF3E9D21A80BD9EF1516920DA960FDFDF1E293586D0332C655A6AF4AA20"
     },
     {
         "path":  "WindowsFormsApplication1/Services/FinsLink.cs",
@@ -521,7 +521,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusRtuIniStore.cs",
-        "sha256":  "CC5ADDD44491D04CCBA1CD684D8AA39D7534A0710E6294911FB084D666C9BAA4"
+        "sha256":  "962ECF3277ADFBDA0381E110566501C5BF89AEA2080E4AEE427300239E8EC688"
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusRtuLink.cs",
@@ -541,7 +541,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusTcpIniStore.cs",
-        "sha256":  "BBE223B519208E18FE420202B49A73646B01A45C9847713B9479A55941908684"
+        "sha256":  "103908A0F7C4D85347D16518D562162065B5F1A0D966A3564715460FA5DA2B26"
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusTcpLink.cs",
