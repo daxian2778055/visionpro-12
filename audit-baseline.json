@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "C1FA1340AEC58F64DB7342E2A87355DCA36378C10738EA4D6934583CEF7A6454"
+        "sha256":  "E3B4BF668317BA655F8A9EA2010F557F72E1CC3EE02FEB6009D9C573DB946EF4"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -117,11 +117,11 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "F5AEFFEB143BB7B9F92C06CF3B44984056A938CD6580F838812DED8FB4B9B94D"
+        "sha256":  "88F6B1988089261EF92E24DA5AC56CFA0BACA99597CA5B0898A7AE2577D78F63"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
-        "sha256":  "7CB4C326D008867B386E5B9342EB25397A432C681CA13FAE0087EDC1D40F1188"
+        "sha256":  "DAE7FD509DDDDACF9F2E29202DCFB10BFCCE69410EE44EA27B21E54E288E4C7A"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
@@ -129,7 +129,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.ErrorDisplay.cs",
-        "sha256":  "816CD57F4A9C9183636A893731E5094F5929BECA83879BE6244E4D4356A4D090"
+        "sha256":  "6B96F8F4B6BE11F58C9267F7D4ED3050BFE3EB18BF160E702B01C3D9E0A2AE72"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.UiTheme.cs",
@@ -153,7 +153,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form3.cs",
-        "sha256":  "B9E2212F56BE3CFAF1DB923ED34E24B58EC1909E11FAC90BDB4E10A0A5A41810"
+        "sha256":  "C6F3B05C227E9B00D9F22534FA966260FF854E246EFDDE577AE141B7DDF7024C"
     },
     {
         "path":  "WindowsFormsApplication1/Form3.Designer.cs",
@@ -509,7 +509,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/JobService.cs",
-        "sha256":  "E4C2E7552DF1E8071A7B497D60EE56F4D9D8FE3B2B9BD188DB3E8E5141C7DA86"
+        "sha256":  "B0A790A72ABDFD22A2AFCCCCC2E812E01E32AEF54804B0807EC8418FAC8DF703"
     },
     {
         "path":  "WindowsFormsApplication1/Services/LoggingService.cs",
@@ -569,7 +569,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/PendingCameraTriggers.cs",
-        "sha256":  "011F17641670357BA8365F290FD6FB65262017575C5E30F4D43B8C35F67B9A42"
+        "sha256":  "2296C873AD9E20B9BC3567479B102072F2942AF77ADD09A31CBF3B3DED16A7DB"
     },
     {
         "path":  "WindowsFormsApplication1/Services/SerialPortGuard.cs",
