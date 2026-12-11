@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "5813BFA719E1C9FA03A5733764A372A9442136D9DA3E2F618CDA8D1B2CF679C3"
+        "sha256":  "C89DED689DF92EAE3297CA89C40A7EB43DE664F759547D4FCC04C3EC1115E9C5"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -117,7 +117,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "D1BCD9DA98B3DDB3408670BA06E4EAFE0B27E096A30B1D2B3F33B4F9D3F5989F"
+        "sha256":  "1135A19F3009E838F3E8C162DD40E369DC108E6BE36417C92CBC124716775AD6"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
@@ -125,7 +125,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
-        "sha256":  "6562010A760F9E40829184B678223FED88A23A20075595134AC94CEB3D1D87F9"
+        "sha256":  "44D364817E96387478ABB78E60C50A1F3E01E884DFC63EF0E605E92D245E8CAC"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.ErrorDisplay.cs",
