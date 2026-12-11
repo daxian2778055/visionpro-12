@@ -624,6 +624,9 @@ namespace WindowsFormsApplication1
                     cuntu = 0;
                     tongji = 0;
                     for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].ok1 = 0; _jobs.Myjobs[_i].roi = false; }
+                    // ★复审修复：作业初始化同样会清掉 roi，相机1 的 ROI 菜单临时屏蔽槽位必须一起复位，
+                    //   否则 RawCamera1=1 会被残留的 _activeRoiEditSlot=0 永久挡住。
+                    if (_activeRoiEditSlot != -1) SetRoiMenuEditSlot(-1);
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].biaotou = "";
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].ng1 = 0;
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].IOyanshi = 0;
@@ -8372,11 +8375,6 @@ namespace WindowsFormsApplication1
                     }
                 }
                 catch { }
-            }
-            if (_rawResultFont != null)
-            {
-                _rawResultFont.Dispose();
-                _rawResultFont = null;
             }
             // ★第33轮复审①：常驻 FolderBrowserDialog 的释放收口到退出路径（原实现在 button1_Click 的
             //   运行流程里每次点【运行】Dispose 一次，被 ShowPictureList 复用后即成半截地雷）。

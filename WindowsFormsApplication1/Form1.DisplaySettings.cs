@@ -1796,7 +1796,6 @@ namespace WindowsFormsApplication1
         private readonly int[] _rawResultArgb = new int[12];
         private EventHandler[] _cameraDoubleClickHandlers;
         private volatile int _activeRoiEditSlot = -1;
-        private Font _rawResultFont;
 
         /// <summary>启动读取每相机显示模式。RawCameraN 缺省时继承旧全局键 RawImageMode，保证升级行为不变。</summary>
         private void LoadCameraDisplayModes()
@@ -1855,6 +1854,13 @@ namespace WindowsFormsApplication1
                 int slot = pair.Key;
                 pair.Value.CheckedChanged += delegate { ApplyCameraDisplayMode(slot); };
             }
+
+            // ★复审修复：菜单 Checked 的程序化赋值（注销/权限刷新）不会触发 Click，
+            //   必须监听 CheckedChanged 才能保证 _activeRoiEditSlot 与菜单实际状态一致。
+            rOI设置ToolStripMenuItem.CheckedChanged += delegate
+            {
+                SetRoiMenuEditSlot(rOI设置ToolStripMenuItem.Checked ? 0 : -1);
+            };
 
             for (int i = 0; i < 12; i++)
                 ApplyCameraDisplayMode(i);
@@ -1962,8 +1968,11 @@ namespace WindowsFormsApplication1
             label.Dock = DockStyle.Top;
             label.Height = 28;
             label.TextAlign = ContentAlignment.MiddleRight;
-            if (_rawResultFont == null) _rawResultFont = new Font("微软雅黑", 10F, FontStyle.Bold);
-            label.Font = _rawResultFont;
+            Font labelFont = new Font("微软雅黑", 10F, FontStyle.Bold);
+            label.Font = labelFont;
+            // ★复审修复：字体由所属 Label 持有，并在 Label 自身 Dispose 时释放；
+            //   不再由窗体在子控件销毁前提前释放共享字体。
+            label.Disposed += delegate { try { labelFont.Dispose(); } catch { } };
             label.BackColor = Color.FromArgb(170, 0, 0, 0);
             label.ForeColor = Color.Yellow;
             label.Text = "相机" + (slot + 1);
