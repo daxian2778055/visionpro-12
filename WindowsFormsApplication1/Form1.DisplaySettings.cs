@@ -52,6 +52,8 @@ namespace WindowsFormsApplication1
                         panels[i].Visible = enabled;
                     if (displays[i] != null)
                         displays[i].Visible = enabled;
+                    if (_rawBox[i - 1] != null)
+                        _rawBox[i - 1].Visible = enabled && IsRawDisplayActive(i - 1);
                 }
                 UpdateTabNavVisibility();
                 if (_layoutMode == "Row")
@@ -1783,6 +1785,292 @@ namespace WindowsFormsApplication1
             }
             catch { return false; }
         }
+        #endregion
+
+        #region 第74轮：每相机显示模式（VisionPro 结果 / 原图+结果文字覆盖）
+
+        private readonly bool[] _rawDisplayEnabled = new bool[12];
+        private readonly Label[] _rawResultLabel = new Label[12];
+        private readonly ContextMenuStrip[] _rawDisplayMenu = new ContextMenuStrip[12];
+        private readonly string[] _rawResultText = new string[12];
+        private readonly int[] _rawResultArgb = new int[12];
+        private EventHandler[] _cameraDoubleClickHandlers;
+        private volatile int _activeRoiEditSlot = -1;
+        private Font _rawResultFont;
+
+        /// <summary>启动读取每相机显示模式。RawCameraN 缺省时继承旧全局键 RawImageMode，保证升级行为不变。</summary>
+        private void LoadCameraDisplayModes()
+        {
+            bool legacyRaw = false;
+            try
+            {
+                legacyRaw = (_config.ReadString("Display", "RawImageMode", "0") ?? "").Trim() == "1";
+            }
+            catch { }
+            for (int i = 0; i < 12; i++)
+            {
+                bool defaultValue = legacyRaw;
+                string value = "0";
+                try
+                {
+                    value = (_config.ReadString("Display", "RawCamera" + (i + 1), defaultValue ? "1" : "0") ?? "").Trim();
+                }
+                catch { value = defaultValue ? "1" : "0"; }
+                if (value != "0" && value != "1")
+                {
+                    _logger.WriteLog("显示配置 RawCamera" + (i + 1) + "=\"" + value + "\" 非法（仅允许 0/1），已回退 " + (defaultValue ? "1" : "0"));
+                    value = defaultValue ? "1" : "0";
+                }
+                _rawDisplayEnabled[i] = value == "1";
+                _rawResultArgb[i] = Color.Yellow.ToArgb();
+            }
+
+            _cameraDoubleClickHandlers = new EventHandler[]
+            {
+                cogRecordDisplay1_DoubleClick, cogRecordDisplay2_DoubleClick, cogRecordDisplay3_DoubleClick,
+                cogRecordDisplay4_DoubleClick, cogRecordDisplay5_DoubleClick, cogRecordDisplay6_DoubleClick,
+                cogRecordDisplay7_DoubleClick, cogRecordDisplay8_DoubleClick, cogRecordDisplay9_DoubleClick,
+                cogRecordDisplay10_DoubleClick, cogRecordDisplay11_DoubleClick, cogRecordDisplay12_DoubleClick
+            };
+
+            // ROI 勾选后 myjob.roi 会阻止 record 渲染；这里在原勾选处理器之后追加显示模式切换，
+            // 进入 ROI 立即露出 CogRecordDisplay，退出后恢复该路原先选择的显示方式。
+            var roiBoxes = new KeyValuePair<int, CheckBox>[]
+            {
+                new KeyValuePair<int, CheckBox>(0, checkBox26),
+                new KeyValuePair<int, CheckBox>(1, checkBox62),
+                new KeyValuePair<int, CheckBox>(2, checkBox63),
+                new KeyValuePair<int, CheckBox>(3, checkBox64),
+                new KeyValuePair<int, CheckBox>(4, checkBox65),
+                new KeyValuePair<int, CheckBox>(5, checkBox66),
+                new KeyValuePair<int, CheckBox>(6, checkBox67),
+                new KeyValuePair<int, CheckBox>(7, checkBox68),
+                new KeyValuePair<int, CheckBox>(8, checkBox72),
+                new KeyValuePair<int, CheckBox>(9, checkBox78),
+                new KeyValuePair<int, CheckBox>(10, checkBox84),
+                new KeyValuePair<int, CheckBox>(11, checkBox90)
+            };
+            foreach (var pair in roiBoxes)
+            {
+                int slot = pair.Key;
+                pair.Value.CheckedChanged += delegate { ApplyCameraDisplayMode(slot); };
+            }
+
+            for (int i = 0; i < 12; i++)
+                ApplyCameraDisplayMode(i);
+        }
+
+        /// <summary>该路当前是否真正使用原图：用户选择原图，且没有正在进行的 ROI 交互。</summary>
+        private bool IsRawDisplayActive(int slot)
+        {
+            if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return false;
+            if (slot == _activeRoiEditSlot) return false;
+            try
+            {
+                var jobs = _jobs;
+                if (jobs != null && jobs.Myjobs != null && slot < jobs.Myjobs.Length
+                    && jobs.Myjobs[slot] != null && jobs.Myjobs[slot].roi)
+                    return false;
+            }
+            catch { }
+            return true;
+        }
+
+        /// <summary>检测线程写入本帧结果快照；字符串赋值为原子引用，UI 只读取不可变文本。</summary>
+        private void SetRawResultSnapshot(int slot, string output1, string output3, double runtimeMs)
+        {
+            if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return;
+            string result = output3;
+            if (string.IsNullOrWhiteSpace(result) || result == "空") result = output1;
+            if (string.IsNullOrWhiteSpace(result) || result == "空") result = "--";
+            result = result.Trim();
+            _rawResultText[slot] = "相机" + (slot + 1) + "    " + result
+                + "    " + string.Format(CultureInfo.InvariantCulture, "{0:0.#} ms", runtimeMs);
+            string upper = result.ToUpperInvariant();
+            Color color;
+            if (upper == "ACCEPT" || upper == "OK")
+                color = Color.LimeGreen;
+            else if (upper == "REJECT" || upper == "NG")
+                color = Color.Red;
+            else
+                color = Color.Yellow;
+            Volatile.Write(ref _rawResultArgb[slot], color.ToArgb());
+        }
+
+        /// <summary>创建原图宿主、结果覆盖 Label 与两种显示模式共用的右键菜单（只在 UI 线程调用）。</summary>
+        private void EnsureRawHost(int slot)
+        {
+            if (slot < 0 || slot >= 12 || _cogDisplay == null || _cogDisplay[slot] == null) return;
+            var cd = _cogDisplay[slot];
+            if (_rawDisplayMenu[slot] == null)
+            {
+                var menu = new ContextMenuStrip();
+                menu.Opening += delegate { UpdateDisplayMenuChecks(slot); };
+
+                var itemRecord = new ToolStripMenuItem("VisionPro 结果（ROI/叠加）");
+                itemRecord.Tag = new DisplayMenuTag(slot, false, false);
+                itemRecord.Click += DisplayModeMenuItem_Click;
+
+                var itemRaw = new ToolStripMenuItem("原图 + 结果文字覆盖");
+                itemRaw.Tag = new DisplayMenuTag(slot, true, false);
+                itemRaw.Click += DisplayModeMenuItem_Click;
+
+                var itemAllRaw = new ToolStripMenuItem("全部相机使用原图");
+                itemAllRaw.Tag = new DisplayMenuTag(slot, true, true);
+                itemAllRaw.Click += DisplayModeMenuItem_Click;
+
+                var itemAllRecord = new ToolStripMenuItem("全部相机使用 VisionPro 结果");
+                itemAllRecord.Tag = new DisplayMenuTag(slot, false, true);
+                itemAllRecord.Click += DisplayModeMenuItem_Click;
+
+                menu.Items.Add(itemRecord);
+                menu.Items.Add(itemRaw);
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(itemAllRaw);
+                menu.Items.Add(itemAllRecord);
+                _rawDisplayMenu[slot] = menu;
+                cd.ContextMenuStrip = menu;
+            }
+
+            if (_rawBox[slot] != null) return;
+            var pb = new PictureBox();
+            pb.SizeMode = PictureBoxSizeMode.Zoom;
+            pb.BackColor = Color.FromArgb(255, 60, 60, 60);
+            var tlp = cd.Parent as TableLayoutPanel;
+            if (tlp != null)
+            {
+                var cell = tlp.GetCellPosition(cd);
+                tlp.Controls.Add(pb, cell.Column, cell.Row);
+                pb.Dock = DockStyle.Fill;
+            }
+            else
+            {
+                pb.Parent = cd.Parent;
+                pb.Dock = cd.Dock;
+                if (pb.Dock == DockStyle.None)
+                {
+                    pb.Bounds = cd.Bounds;
+                    pb.Anchor = cd.Anchor;
+                }
+            }
+            var handler = _cameraDoubleClickHandlers != null && slot < _cameraDoubleClickHandlers.Length
+                ? _cameraDoubleClickHandlers[slot] : null;
+            if (handler != null) pb.DoubleClick += handler;
+            pb.ContextMenuStrip = _rawDisplayMenu[slot];
+
+            var label = new Label();
+            label.Dock = DockStyle.Top;
+            label.Height = 28;
+            label.TextAlign = ContentAlignment.MiddleRight;
+            if (_rawResultFont == null) _rawResultFont = new Font("微软雅黑", 10F, FontStyle.Bold);
+            label.Font = _rawResultFont;
+            label.BackColor = Color.FromArgb(170, 0, 0, 0);
+            label.ForeColor = Color.Yellow;
+            label.Text = "相机" + (slot + 1);
+            if (handler != null) label.DoubleClick += handler;
+            label.ContextMenuStrip = _rawDisplayMenu[slot];
+            pb.Controls.Add(label);
+            _rawResultLabel[slot] = label;
+            _rawBox[slot] = pb;
+        }
+
+        private sealed class DisplayMenuTag
+        {
+            public readonly int Slot;
+            public readonly bool Raw;
+            public readonly bool All;
+            public DisplayMenuTag(int slot, bool raw, bool all) { Slot = slot; Raw = raw; All = all; }
+        }
+
+        private void DisplayModeMenuItem_Click(object sender, EventArgs e)
+        {
+            var item = sender as ToolStripMenuItem;
+            var tag = item == null ? null : item.Tag as DisplayMenuTag;
+            if (tag == null) return;
+            if (tag.All)
+            {
+                for (int i = 0; i < 12; i++) SetCameraRawMode(i, tag.Raw, true);
+                _logger.WriteLog("显示模式：全部相机切换为" + (tag.Raw ? "原图+结果文字" : "VisionPro 结果"));
+            }
+            else
+            {
+                SetCameraRawMode(tag.Slot, tag.Raw, true);
+                _logger.WriteLog("相机" + (tag.Slot + 1) + " 显示模式切换为" + (tag.Raw ? "原图+结果文字" : "VisionPro 结果"));
+            }
+        }
+
+        private void UpdateDisplayMenuChecks(int slot)
+        {
+            var menu = _rawDisplayMenu[slot];
+            if (menu == null || menu.Items.Count < 2) return;
+            menu.Items[0].Text = (!_rawDisplayEnabled[slot] ? "● " : "○ ") + "VisionPro 结果（ROI/叠加）";
+            menu.Items[1].Text = (_rawDisplayEnabled[slot] ? "● " : "○ ") + "原图 + 结果文字覆盖";
+        }
+
+        /// <summary>切换某一路显示模式；persist=true 时立即写 code.ini，重启后保持。</summary>
+        private void SetCameraRawMode(int slot, bool raw, bool persist)
+        {
+            if (slot < 0 || slot >= 12) return;
+            _rawDisplayEnabled[slot] = raw;
+            if (persist)
+            {
+                try { _config.WriteString("Display", "RawCamera" + (slot + 1), raw ? "1" : "0"); }
+                catch (Exception ex) { _logger.WriteLog("保存 RawCamera" + (slot + 1) + " 失败: " + ex.Message); }
+            }
+            ApplyCameraDisplayMode(slot);
+        }
+
+        /// <summary>ROI 菜单（相机1 模板匹配 ROI）打开期间强制 VisionPro，关闭后恢复原选择。</summary>
+        private void SetRoiMenuEditSlot(int slot)
+        {
+            int previous = _activeRoiEditSlot;
+            _activeRoiEditSlot = slot;
+            if (previous >= 0 && previous != slot) ApplyCameraDisplayMode(previous);
+            if (slot >= 0) ApplyCameraDisplayMode(slot);
+        }
+
+        /// <summary>按当前选择与 ROI 状态显示/隐藏原图宿主。可在任意线程调用，UI 工作统一封送。</summary>
+        private void ApplyCameraDisplayMode(int slot)
+        {
+            if (slot < 0 || slot >= 12) return;
+            if (IsDisposed || Disposing) return;
+            try
+            {
+                if (InvokeRequired)
+                {
+                    try { BeginInvoke(new Action<int>(ApplyCameraDisplayMode), slot); } catch { }
+                    return;
+                }
+                EnsureRawHost(slot);
+                var pb = _rawBox[slot];
+                var cd = _cogDisplay[slot];
+                if (pb == null || cd == null) return;
+                bool rawActive = IsRawDisplayActive(slot);
+                pb.Visible = rawActive;
+                if (rawActive)
+                {
+                    var label = _rawResultLabel[slot];
+                    if (label != null)
+                    {
+                        string text = _rawResultText[slot];
+                        if (!string.IsNullOrEmpty(text)) label.Text = text;
+                        label.ForeColor = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
+                    }
+                    pb.BringToFront();
+                }
+                else
+                {
+                    // 只隐藏原图宿主，不调用 cd.BringToFront：保留设计器里 VisionPro 与其他覆盖控件的原始层级。
+                    pb.Visible = false;
+                    cd.Invalidate();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.WriteLog("相机" + (slot + 1) + " 切换显示模式失败: " + ex.Message);
+            }
+        }
+
         #endregion
     }
 }

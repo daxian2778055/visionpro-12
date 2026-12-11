@@ -230,11 +230,9 @@ namespace WindowsFormsApplication1
         private readonly RenderCostMeter _recordRenderCost = new RenderCostMeter(1000);
         private readonly RenderCostMeter _rawRenderCost = new RenderCostMeter(1000);
         private readonly RenderCostMeter _claimCost = new RenderCostMeter(1000);
-        // ★ 原图快速路径（弱机现场开关，**只读**）：启动时从 code.ini [Display]RawImageMode 读一次，
-        //   本软件不往这个键写回（写侧只有 LayoutMode/RenderMinIntervalMs/RenderProtectHz/RenderWeight/
-        //   RenderMaxCutPercent 五个键），运行时也没有切换入口——要开只能手工编辑 ini 再重启。
-        //   只贴原图，跳过 VisionPro record 深拷贝与 overlay 光栅化，CPU 降一个量级。
-        private volatile bool _displayRawImage;
+        // ★第74轮：原图快速路径改为“每相机可选 + 运行时切换 + code.ini 持久化”。
+        //   配置键：[Display] RawCamera1..12=0/1；旧键 RawImageMode 仅作为这些键缺失时的初始默认值。
+        //   实际是否走原图还要看 IsRawDisplayActive（ROI 编辑期间临时回到 VisionPro 显示）。
         private readonly PictureBox[] _rawBox = new PictureBox[12];
         // ★ 交互优先（2026-09-19）：检测到鼠标/键盘活动时临时放宽渲染限速，
         //   操作员看屏时画面跟手；无人交互时按 RenderMinIntervalMs 正常节流省 CPU。
@@ -323,7 +321,8 @@ namespace WindowsFormsApplication1
             {
                 _gcValveBytesLimit = (long)parsedGcLimitMb * 1024 * 1024;
             }
-            _displayRawImage = _config.ReadString("Display", "RawImageMode", "0") == "1";
+            // ★第74轮：每相机原图模式；旧 [Display] RawImageMode 仅作未配置 RawCameraN 时的默认值。
+            LoadCameraDisplayModes();
             // 交互期间隔：★第57轮起不再开放给现场，由全局最小间隔派生（一半、地板 8ms）。
             //   它的生效条件本来就是"严格小于全局间隔"（见 TryClaimRenderBudget）——填得比全局大就是个死框，
             //   一个只在特定大小关系下才起作用的量不该占现场一格。历史两次踩坑都在这条上：
@@ -6375,8 +6374,10 @@ namespace WindowsFormsApplication1
                                     {
                                         Volatile.Write(ref _renderBusy[slotRender], 0);
                                     }
-                                    else if (_displayRawImage)
+                                    else if (IsRawDisplayActive(slotRender))
                                     {
+                                        // ★第74轮：文字与本次获准上屏的帧使用同一组检测结果，避免“新文字配旧图”。
+                                        SetRawResultSnapshot(slotRender, tempout1, tempout3, myjob.runtime);
                                         // ★ 原图快速路径：UI 只换 PictureBox 的 Image，跳过 record 深拷贝与 overlay 光栅化。
                                         //   像素在检测线程自包含复制（与存图同纪律），UI 不碰 VisionPro COM。
                                         Bitmap rawCopy = null;
@@ -6997,6 +6998,8 @@ namespace WindowsFormsApplication1
                 // ★借鉴正泰版：最小化时无人看画，跳过 record 置位/光栅化，这次上屏成本直接归零。
                 //   放在 try 内——finally 照常复位 _renderBusy 与成本计量；连续模式下恢复后下一帧立即刷新。
                 if (WindowState == FormWindowState.Minimized) return;
+                // ★第74轮：防止“投递时是 record、上屏前已切到原图”的迟到帧重新盖住 PictureBox。
+                if (IsRawDisplayActive(slot)) return;
                 Cognex.VisionPro.CogRecordDisplay _cd = _cogDisplay[slot];
                 var _mj = _jobs.Myjobs[slot];
                 try
@@ -7125,31 +7128,23 @@ namespace WindowsFormsApplication1
                 PictureBox pb = _rawBox[slot];
                 if (pb == null)
                 {
-                    pb = new PictureBox();
-                    pb.SizeMode = PictureBoxSizeMode.Zoom;
-                    pb.BackColor = Color.FromArgb(255, 60, 60, 60);
-                    var cd = _cogDisplay[slot];
-                    var tlp = cd.Parent as TableLayoutPanel;
-                    if (tlp != null)
-                    {
-                        // ★H1 修复（RawImageMode 错位）：父容器是 TableLayoutPanel 时，
-                        //   必须用 Add(control,col,row) 直接放入 cd 所在单元格并 Dock=Fill——
-                        //   原实现只设 Parent+Bounds：TLP 布局器会无视手动 Bounds，
-                        //   并把 pb 塞进自动分配的新单元格，导致画面跑到错误位置并挤压原布局。
-                        var cell = tlp.GetCellPosition(cd);
-                        tlp.Controls.Add(pb, cell.Column, cell.Row);
-                        pb.Dock = DockStyle.Fill;
-                    }
-                    else
-                    {
-                        pb.Parent = cd.Parent;
-                        pb.Bounds = cd.Bounds;
-                        pb.Anchor = cd.Anchor;
-                    }
-                    pb.BringToFront();   // 覆盖在 CogRecordDisplay 之上
-                    _rawBox[slot] = pb;
+                    EnsureRawHost(slot);
+                    pb = _rawBox[slot];
+                }
+                if (pb == null || !IsRawDisplayActive(slot))
+                {
+                    // 投递后、上屏前用户切回了 VisionPro：本帧不再显示，所有权仍归本方法。
+                    frame.Dispose();
+                    return;
                 }
                 pb.Visible = true;
+                var label = _rawResultLabel[slot];
+                if (label != null)
+                {
+                    string resultText = _rawResultText[slot];
+                    if (!string.IsNullOrEmpty(resultText)) label.Text = resultText;
+                    label.ForeColor = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
+                }
                 var old = pb.Image as Bitmap;
                 pb.Image = frame;
                 assigned = true;
@@ -8361,12 +8356,27 @@ namespace WindowsFormsApplication1
                 try
                 {
                     var pb = _rawBox[i];
-                    if (pb == null) continue;
-                    var img = pb.Image as Bitmap;
-                    pb.Image = null;
-                    if (img != null) img.Dispose();
+                    if (pb != null)
+                    {
+                        var img = pb.Image as Bitmap;
+                        pb.Image = null;
+                        if (img != null) img.Dispose();
+                    }
+                    var menu = _rawDisplayMenu[i];
+                    if (menu != null)
+                    {
+                        if (_cogDisplay != null && _cogDisplay[i] != null
+                            && ReferenceEquals(_cogDisplay[i].ContextMenuStrip, menu))
+                            _cogDisplay[i].ContextMenuStrip = null;
+                        menu.Dispose();
+                    }
                 }
                 catch { }
+            }
+            if (_rawResultFont != null)
+            {
+                _rawResultFont.Dispose();
+                _rawResultFont = null;
             }
             // ★第33轮复审①：常驻 FolderBrowserDialog 的释放收口到退出路径（原实现在 button1_Click 的
             //   运行流程里每次点【运行】Dispose 一次，被 ShowPictureList 复用后即成半截地雷）。
@@ -11671,6 +11681,7 @@ namespace WindowsFormsApplication1
             if (rOI设置ToolStripMenuItem.CheckState == CheckState.Checked)
             {
                 pma = null;
+                SetRoiMenuEditSlot(-1);
                 if (cra != null)   // 未设置过 ROI 时 cra 为 null，避免空引用
                 {
                     cra.Interactive = false;
@@ -11689,6 +11700,7 @@ namespace WindowsFormsApplication1
                 {
                     MessageBox.Show("当前方案未加载，无法设置 ROI");
                     rOI设置ToolStripMenuItem.Checked = false;
+                    SetRoiMenuEditSlot(-1);
                     return;
                 }
                 pma = TryGetPMAlignTool(_jobs.myjob1.block, "CogPMAlignTool1")
@@ -11697,6 +11709,7 @@ namespace WindowsFormsApplication1
                 {
                     MessageBox.Show("当前方案中未找到模板匹配工具（CogPMAlignTool1/模版匹配），请确认方案内容");
                     rOI设置ToolStripMenuItem.Checked = false;
+                    SetRoiMenuEditSlot(-1);
                     return;
                 }
                 var roi = pma.SearchRegion as CogRectangleAffine;
@@ -11704,8 +11717,10 @@ namespace WindowsFormsApplication1
                 {
                     MessageBox.Show("模板匹配工具的搜索区域不是矩形（CogRectangleAffine），无法交互调整");
                     rOI设置ToolStripMenuItem.Checked = false;
+                    SetRoiMenuEditSlot(-1);
                     return;
                 }
+                SetRoiMenuEditSlot(0);
                 rOI设置ToolStripMenuItem.Checked = true;
                 cra = roi;
                 cra.Interactive = true;
