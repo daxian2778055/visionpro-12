@@ -9826,119 +9826,121 @@ namespace WindowsFormsApplication1
             int nopSrcLink = e.LinkId;
             for (int slot = 0; slot < 12; slot++)
                 _jobs.StageContinuousParameter(slot, "jieshou", e.Selection);
-            if (string.IsNullOrEmpty(_jobs.myjob1.triggerZifu) || e.Selection == _jobs.myjob1.triggerZifu)
+            // ★第72轮：相机不存在/未打开的路直接跳过（不发起触发、不打日志）——现场只装了部分相机时，
+            //   3~12 路留空（留空=任意字符）会在每个字符上触发并各报一条失败，纯噪音。
+            if (_cameraCtrl.Cameras[0] != null && (string.IsNullOrEmpty(_jobs.myjob1.triggerZifu) || e.Selection == _jobs.myjob1.triggerZifu))
             {
                 _jobs.myjob1.jieshouZifu = _jobs.myjob1.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(0, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(1, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob2.triggerZifu) || e.Selection == _jobs.myjob2.triggerZifu)
+            if (_cameraCtrl.Cameras[1] != null && (string.IsNullOrEmpty(_jobs.myjob2.triggerZifu) || e.Selection == _jobs.myjob2.triggerZifu))
             {
                 _jobs.myjob2.jieshouZifu = _jobs.myjob2.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(1, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(2, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob3.triggerZifu) || e.Selection == _jobs.myjob3.triggerZifu)
+            if (_cameraCtrl.Cameras[2] != null && (string.IsNullOrEmpty(_jobs.myjob3.triggerZifu) || e.Selection == _jobs.myjob3.triggerZifu))
             {
                 _jobs.myjob3.jieshouZifu = _jobs.myjob3.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(2, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(3, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob4.triggerZifu) || e.Selection == _jobs.myjob4.triggerZifu)
+            if (_cameraCtrl.Cameras[3] != null && (string.IsNullOrEmpty(_jobs.myjob4.triggerZifu) || e.Selection == _jobs.myjob4.triggerZifu))
             {
                 _jobs.myjob4.jieshouZifu = _jobs.myjob4.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(3, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(4, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob5.triggerZifu) || e.Selection == _jobs.myjob5.triggerZifu)
+            if (_cameraCtrl.Cameras[4] != null && (string.IsNullOrEmpty(_jobs.myjob5.triggerZifu) || e.Selection == _jobs.myjob5.triggerZifu))
             {
                 _jobs.myjob5.jieshouZifu = _jobs.myjob5.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(4, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(5, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob6.triggerZifu) || e.Selection == _jobs.myjob6.triggerZifu)
+            if (_cameraCtrl.Cameras[5] != null && (string.IsNullOrEmpty(_jobs.myjob6.triggerZifu) || e.Selection == _jobs.myjob6.triggerZifu))
             {
                 _jobs.myjob6.jieshouZifu = _jobs.myjob6.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(5, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(6, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob7.triggerZifu) || e.Selection == _jobs.myjob7.triggerZifu)
+            if (_cameraCtrl.Cameras[6] != null && (string.IsNullOrEmpty(_jobs.myjob7.triggerZifu) || e.Selection == _jobs.myjob7.triggerZifu))
             {
                 _jobs.myjob7.jieshouZifu = _jobs.myjob7.triggerZifu;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(6, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(7, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob8.triggerZifu) || e.Selection == _jobs.myjob8.triggerZifu)
+            if (_cameraCtrl.Cameras[7] != null && (string.IsNullOrEmpty(_jobs.myjob8.triggerZifu) || e.Selection == _jobs.myjob8.triggerZifu))
             {
                 _jobs.myjob8.jieshouZifu = _jobs.myjob8.triggerZifu;
                 int nRet = _jobs.RequestTrigger(7, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(8, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob9.triggerZifu) || e.Selection == _jobs.myjob9.triggerZifu)
+            if (_cameraCtrl.Cameras[8] != null && (string.IsNullOrEmpty(_jobs.myjob9.triggerZifu) || e.Selection == _jobs.myjob9.triggerZifu))
             {
                 _jobs.myjob9.jieshouZifu = _jobs.myjob9.triggerZifu;
                 int nRet = _jobs.RequestTrigger(8, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(9, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob10.triggerZifu) || e.Selection == _jobs.myjob10.triggerZifu)
+            if (_cameraCtrl.Cameras[9] != null && (string.IsNullOrEmpty(_jobs.myjob10.triggerZifu) || e.Selection == _jobs.myjob10.triggerZifu))
             {
                 _jobs.myjob10.jieshouZifu = _jobs.myjob10.triggerZifu;
                 int nRet = _jobs.RequestTrigger(9, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(10, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob11.triggerZifu) || e.Selection == _jobs.myjob11.triggerZifu)
+            if (_cameraCtrl.Cameras[10] != null && (string.IsNullOrEmpty(_jobs.myjob11.triggerZifu) || e.Selection == _jobs.myjob11.triggerZifu))
             {
                 _jobs.myjob11.jieshouZifu = _jobs.myjob11.triggerZifu;
                 int nRet = _jobs.RequestTrigger(10, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(11, nRet);
                 }
             }
-            if (string.IsNullOrEmpty(_jobs.myjob12.triggerZifu) || e.Selection == _jobs.myjob12.triggerZifu)
+            if (_cameraCtrl.Cameras[11] != null && (string.IsNullOrEmpty(_jobs.myjob12.triggerZifu) || e.Selection == _jobs.myjob12.triggerZifu))
             {
                 _jobs.myjob12.jieshouZifu = _jobs.myjob12.triggerZifu;
                 int nRet = _jobs.RequestTrigger(11, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
-                    _logger.WriteLog("Trigger Software Fail!---" + nRet);
+                    LogNoProtoTriggerFail(12, nRet);
                 }
             }
         }
@@ -11678,22 +11680,55 @@ namespace WindowsFormsApplication1
             }
             else
             {
-                try
+                // ★第73轮：修闪退——CogToolCollection 用字符串索引取工具时，名字不存在会抛
+                //   IndexOutOfRangeException（现场 2026-12-10 18:08 的崩溃栈就是这里：
+                //   CogToolCollection.get_Item → rOI设置ToolStripMenuItem_Click）。
+                //   原实现用 try/catch 兜第二个名字，两个名字都不存在时 catch 里再抛就直接闪退。
+                //   现改为逐个名字安全取（每次单独兜异常），取不到/类型不符都只提示，不再崩溃。
+                if (_jobs.myjob1 == null || _jobs.myjob1.block == null)
                 {
-                    pma = _jobs.myjob1.block.Tools["CogPMAlignTool1"] as CogPMAlignTool;
+                    MessageBox.Show("当前方案未加载，无法设置 ROI");
+                    rOI设置ToolStripMenuItem.Checked = false;
+                    return;
                 }
-                catch
+                pma = TryGetPMAlignTool(_jobs.myjob1.block, "CogPMAlignTool1")
+                    ?? TryGetPMAlignTool(_jobs.myjob1.block, "模版匹配");
+                if (pma == null)
                 {
-                    pma = _jobs.myjob1.block.Tools["模版匹配"] as CogPMAlignTool;
+                    MessageBox.Show("当前方案中未找到模板匹配工具（CogPMAlignTool1/模版匹配），请确认方案内容");
+                    rOI设置ToolStripMenuItem.Checked = false;
+                    return;
+                }
+                var roi = pma.SearchRegion as CogRectangleAffine;
+                if (roi == null)
+                {
+                    MessageBox.Show("模板匹配工具的搜索区域不是矩形（CogRectangleAffine），无法交互调整");
+                    rOI设置ToolStripMenuItem.Checked = false;
+                    return;
                 }
                 rOI设置ToolStripMenuItem.Checked = true;
-                cra = new CogRectangleAffine();
-                cra = (CogRectangleAffine)pma.SearchRegion;
+                cra = roi;
                 cra.Interactive = true;
                 cra.SelectedColor = CogColorConstants.Yellow;//选中时图形的颜色
                 cra.SelectedSpaceName = "#";//设置形状的坐标空间
                 cra.GraphicDOFEnable = CogRectangleAffineDOFConstants.All;
-                cogRecordDisplay1.InteractiveGraphics.Add(cra, "roi", false);
+                if (cogRecordDisplay1 != null)
+                    cogRecordDisplay1.InteractiveGraphics.Add(cra, "roi", false);
+            }
+        }
+
+        /// <summary>★第73轮：按名字安全取模板匹配工具——工具不存在时 VisionPro 抛 IndexOutOfRangeException，
+        /// 这里单次兜住返回 null，绝不让“方案里没有该工具”变成闪退。</summary>
+        private static CogPMAlignTool TryGetPMAlignTool(CogToolBlock block, string name)
+        {
+            if (block == null || block.Tools == null || string.IsNullOrEmpty(name)) return null;
+            try
+            {
+                return block.Tools[name] as CogPMAlignTool;
+            }
+            catch
+            {
+                return null;
             }
         }
         private void roiset2(CogToolBlock blocktool, ICogTool tool, bool check, CogRecordDisplay record)

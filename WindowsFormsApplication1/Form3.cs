@@ -1264,6 +1264,13 @@ namespace WindowsFormsApplication1
                                     DispatchReceivedFrame(line);
                                 }
                             }
+                            // ★第72轮根因修复：兼容“无协议不带换行”的 PLC——现场 PLC 一次只写一个字符且不加 \r\n，
+                            //   原实现只认 '\n'，这些字符会一直堆在 _serialBuf 里（"1"+"1"+…="111…"），
+                            //   既等不到换行、也永远匹配不到触发字符，表现为“串口明明收到 1，相机就是不拍”。
+                            //   兜底口径只认“正好等于已配置的触发字符/切型串”，不做半包猜测：
+                            //   ① 整段缓冲正好是一个已配置指令 → 按一帧派发；
+                            //   ② 整段缓冲全部由“单字符已配置指令”组成（PLC 连写多个）→ 逐字符派发。
+                            DispatchKnownTokenWithoutNewline();
                         }
                     }
                 }
@@ -1750,6 +1757,54 @@ namespace WindowsFormsApplication1
                 }
             }
             catch { }
+        }
+
+        /// <summary>★第72轮：无换行 PLC 的兜底派发——只认“正好等于已配置指令”的缓冲，绝不猜半包。
+        /// 背景：现场 PLC 无协议一次只写一个字符且不带 \r\n，原实现只按 '\n' 组帧，数据会一直堆在缓冲里，
+        /// 表现为“串口收到 1、相机就是不拍”。</summary>
+        private void DispatchKnownTokenWithoutNewline()
+        {
+            if (_serialBuf.Length == 0 || _serialBuf.IndexOf('\n') >= 0) return;
+            string token = _serialBuf.Trim().TrimEnd('\r', '\0');
+            if (token.Length == 0) return;
+            if (IsConfiguredFrameToken(token))
+            {
+                _serialBuf = "";
+                DispatchReceivedFrame(token);
+                return;
+            }
+            // PLC 连写多个单字符指令（如 "111"）：逐字符派发，避免整串匹配不上被永久卡在缓冲里
+            if (token.Length > 1)
+            {
+                for (int i = 0; i < token.Length; i++)
+                    if (!IsConfiguredFrameToken(token[i].ToString())) return;
+                _serialBuf = "";
+                for (int i = 0; i < token.Length; i++)
+                    DispatchReceivedFrame(token[i].ToString());
+            }
+        }
+
+        /// <summary>★第72轮：该串是否正好是已配置的“拍照触发字符”（12 路，非空）或“切型串”（8 个，非空）。</summary>
+        private bool IsConfiguredFrameToken(string token)
+        {
+            if (string.IsNullOrEmpty(token)) return false;
+            string[] photos = _photoTrigCache;
+            if (photos != null)
+            {
+                for (int i = 0; i < photos.Length; i++)
+                {
+                    string v = photos[i];
+                    if (!string.IsNullOrWhiteSpace(v) && v.Trim() == token) return true;
+                }
+            }
+            var snap = _schemeSnapshot;
+            if (snap != null && snap.Item1 != null)
+            {
+                string[] zifus = snap.Item1;
+                for (int i = 0; i < zifus.Length; i++)
+                    if (!string.IsNullOrWhiteSpace(zifus[i]) && zifus[i].Trim() == token) return true;
+            }
+            return false;
         }
 
         /// <summary>把“命中切型”的外部链路帧上报主窗宿主（带方案路径 + 来源链路号），

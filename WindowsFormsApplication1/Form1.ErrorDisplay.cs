@@ -191,28 +191,84 @@ namespace WindowsFormsApplication1
                 default(System.Collections.Generic.KeyValuePair<string, string>), null);
         }
 
+        /// <summary>★第72轮：软触发被拒原因按路限流（5s/路）。原实现多条 -1 路径完全静默，
+        /// 现场只看得到 "Trigger Software Fail!---1"，无法区分未武装/未打开/恢复中/未取流。</summary>
+        private readonly int[] _triggerRejectLogTick = new int[12];
+
+        /// <summary>★第72轮：无协议触发失败日志必须带相机号——原实现 12 路共用一句且无相机号，
+        /// 现场看到一串 "Trigger Software Fail!---1" 无法判断是相机1 被拒、还是字符为空的 3~12 路在空转。
+        /// 按路限流 5s。</summary>
+        private void LogNoProtoTriggerFail(int camNo, int ret)
+        {
+            int slot = camNo - 1;
+            if (slot < 0 || slot >= _noProtoTriggerFailLogTick.Length) return;
+            int now = Environment.TickCount;
+            if (unchecked(now - _noProtoTriggerFailLogTick[slot]) < 5000) return;
+            _noProtoTriggerFailLogTick[slot] = now;
+            if (ret == -1)
+                _logger.WriteLog("相机" + camNo + " 无协议触发失败：触发被拒绝，原因见本路上一条“触发被拒绝/队列已满”日志（5 秒内不重复）");
+            else
+                _logger.WriteLog("相机" + camNo + " 无协议触发失败：0x" + ret.ToString("X8") + "（5 秒内不重复）");
+        }
+
+        /// <summary>★第72轮：无协议触发失败日志限流时戳（按路）。</summary>
+        private readonly int[] _noProtoTriggerFailLogTick = new int[12];
+
+        /// <summary>★第72轮：停止态收到通讯触发时的说明日志（10s/路限流）——
+        /// 相机确实会拍，但因未点“运行”，总门不放行，不会进入检测/输出。</summary>
+        private void LogCommTriggerWhileIdle(int cameraIndex)
+        {
+            if (cameraIndex < 0 || cameraIndex >= _commIdleTriggerLogTick.Length) return;
+            int now = Environment.TickCount;
+            if (unchecked(now - _commIdleTriggerLogTick[cameraIndex]) < 10000) return;
+            _commIdleTriggerLogTick[cameraIndex] = now;
+            _logger.WriteLog("相机" + (cameraIndex + 1) + " 通讯触发（停止态）：已拍照显示，但不进入检测——"
+                + "需要检测请点“运行”（10 秒内不重复）");
+        }
+
+        private readonly int[] _commIdleTriggerLogTick = new int[12];
+
+        /// <summary>记录一次软触发被拒原因并返回 -1（供 SendSoftwareTrigger 各门控统一使用）。</summary>
+        private int RejectSoftTrigger(int cameraIndex, string reason)        {
+            if (cameraIndex >= 0 && cameraIndex < _triggerRejectLogTick.Length)
+            {
+                int now = Environment.TickCount;
+                if (unchecked(now - _triggerRejectLogTick[cameraIndex]) >= 5000)
+                {
+                    _triggerRejectLogTick[cameraIndex] = now;
+                    _logger.WriteLog("相机" + (cameraIndex + 1) + " 触发被拒绝：" + reason + "（同原因 5 秒内不重复）");
+                }
+            }
+            return -1;
+        }
+
         private int SendSoftwareTrigger(int cameraIndex)
         {
-            if (cameraIndex < 0 || cameraIndex >= 12 || _cameraCtrl.Cameras[cameraIndex] == null)
+            if (cameraIndex < 0 || cameraIndex >= 12)
                 return -1;
+            if (_cameraCtrl.Cameras[cameraIndex] == null)
+                return RejectSoftTrigger(cameraIndex, "相机未打开/未连接（相机对象为空）");
             // ★ 2026-09-13：触发回帧恢复进行中(含"恢复未完成待重试")禁止该路新触发。
             //   否则新记录会先登记成功、随后被恢复流程的 ClearCommTriggerPending 清掉，再次破坏配对；
             //   也会与"未完成重试"再次停采/清记录相互打架。
             if (_triggerRecovering[cameraIndex] != 0 || _grabRecoveryPending[cameraIndex] != 0)
-                return -1;
+                return RejectSoftTrigger(cameraIndex, "触发回帧恢复进行中（等恢复完成或重启相机）");
             // ★ 仅"通讯触发"模式需要 _jobs.CommTriggerArmed 门控；触发拍照模式直接发软触发（修复软触发被静默忽略）
             string trigMode = NormalizeTriggerMode(_jobs.Myjobs[cameraIndex].triggerMode);
             if (IsCommTriggerMode(trigMode))
             {
-                if (!_jobs.CommTriggerArmed)
-                    return -1;
+                // ★第72轮根因修复：武装门控原来不分运行态，导致“停止态用串口/通讯触发”永远被拒（-1），
+                //   而手动软触发（触发拍照模式）在停止态可以拍——现场因此表现为“软触发可以、通讯触发不行”。
+                //   现在与手动软触发对齐：只有“运行中/切方案中”才要求已武装（防启动瞬间与切型期间的旧触发）；
+                //   停止态放行，相机正常拍图并显示，但因总门（yunxing/yun）不满足不会进入检测。
+                if (!_jobs.CommTriggerArmed && (_jobs.yunxing || _switchingScheme))
+                    return RejectSoftTrigger(cameraIndex, "检测未武装：仍在启动运行或方案切换中");
+                if (!_jobs.CommTriggerArmed && !_jobs.yunxing && !_switchingScheme)
+                    LogCommTriggerWhileIdle(cameraIndex);
             }
             // ★ 相机未开始采集时不能发 TriggerSoftware，否则返回 80000106
             if (!IsCameraGrabbing(cameraIndex))
-            {
-                _logger.WriteLog("相机" + (cameraIndex + 1) + "未采集，跳过软触发");
-                return -1;
-            }
+                return RejectSoftTrigger(cameraIndex, "相机未取流（未开始采集）");
             // ★第26轮#1：硬件写入收进 _cameraLock（与打开/关闭/重连的 Close/Destroy 互斥）。
             //   用 TryEnter(200ms) 而非 lock：重连持锁可达数秒，触发线程绝不能排在它后面——
             //   拿不到锁即判本次触发失败（该路本就在恢复中，上层会按未收帧处理）。
@@ -221,19 +277,50 @@ namespace WindowsFormsApplication1
             {
                 Monitor.TryEnter(_cameraLock, 200, ref lockTaken);
                 if (!lockTaken)
-                {
-                    _logger.WriteLog("相机" + (cameraIndex + 1) + "相机域忙（开/关/重连中），跳过本次软触发");
-                    return -1;
-                }
+                    return RejectSoftTrigger(cameraIndex, "相机域忙（正在开/关/重连）");
                 var cam = _cameraCtrl.Cameras[cameraIndex];
                 if (cam == null) return -1;
-                return cam.MV_CC_SetCommandValue_NET("TriggerSoftware");
+                int ret = cam.MV_CC_SetCommandValue_NET("TriggerSoftware");
+                if (ret != MyCamera.MV_OK)
+                    LogTriggerSdkFail(cameraIndex, ret);
+                return ret;
             }
             finally
             {
                 if (lockTaken) Monitor.Exit(_cameraLock);
             }
         }
+
+        /// <summary>★第72轮：软触发命令被相机 SDK 拒绝（非被上层门控拒绝）时的可诊断日志，按路限流 5s。</summary>
+        private void LogTriggerSdkFail(int cameraIndex, int ret)
+        {
+            int now = Environment.TickCount;
+            if (unchecked(now - _triggerSdkFailLogTick[cameraIndex]) < 5000) return;
+            _triggerSdkFailLogTick[cameraIndex] = now;
+            string why;
+            switch (ret)
+            {
+                case MyCamera.MV_E_GC_ACCESS:
+                    why = "节点访问条件错误：相机未处于软触发模式（TriggerMode/Source 不匹配）或未取流";
+                    break;
+                case MyCamera.MV_E_BUSY:
+                    why = "相机忙（上一帧未取完或正被其他操作占用）";
+                    break;
+                case MyCamera.MV_E_NETER:
+                    why = "网络错误（断链/丢包）";
+                    break;
+                case MyCamera.MV_E_HANDLE:
+                    why = "句柄无效（相机已掉线，句柄被释放）";
+                    break;
+                default:
+                    why = "相机返回错误";
+                    break;
+            }
+            _logger.WriteLog("相机" + (cameraIndex + 1) + " 软触发命令失败：0x" + ret.ToString("X8")
+                + "（" + why + "）（同码 5 秒内不重复）");
+        }
+
+        private readonly int[] _triggerSdkFailLogTick = new int[12];
 
         // ★2026-11-23：空触发模式兜底的限流日志 tick（按槽位，10s 一条），避免每帧刷屏
         private readonly int[] _emptyModeLogTick = new int[12];
@@ -246,9 +333,11 @@ namespace WindowsFormsApplication1
                 return true;
             if (mode == "通讯触发")
             {
-                // The transaction queue is the single source of truth for outstanding frames.
-                if (!_jobs.CommTriggerArmed || !_jobs.HasPendingTrigger(slot))
+                // ★第72轮：停止态（未点运行）允许通讯触发的帧进入回调显示，与手动软触发一致；
+                //   运行中/切方案中仍要求已武装，防启动瞬间与切型期间的旧帧进入检测。
+                if ((_jobs.yunxing || _switchingScheme) && !_jobs.CommTriggerArmed)
                     return false;
+                if (!_jobs.HasPendingTrigger(slot)) return false;
                 return true;
             }
             // ★2026-11-23 根因修复：触发模式内部值为空时，从 ini 读取并合法化后回填。
@@ -275,7 +364,8 @@ namespace WindowsFormsApplication1
                     _logger.WriteLog("相机" + (slot + 1) + " 触发模式内部值为空，已从 ini 回填 [" + iniMode + "]");
                 }
                 if (iniMode == "连续运行" || iniMode == "触发拍照") return true;
-                if (!_jobs.CommTriggerArmed || !_jobs.HasPendingTrigger(slot)) return false;
+                if ((_jobs.yunxing || _switchingScheme) && !_jobs.CommTriggerArmed) return false;
+                if (!_jobs.HasPendingTrigger(slot)) return false;
                 return true;
             }
             // 非空的未知模式（如拼写变体）保持原行为：不处理该帧，但限流记日志便于发现

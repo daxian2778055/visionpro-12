@@ -28,6 +28,12 @@ namespace WindowsFormsApplication1
         public PendingCameraTriggers(int capacity = 3) { _capacity = capacity; }
         public bool HasPending { get { lock (_sync) return _pending.Count > 0; } }
 
+        /// <summary>★第72轮：在途记录数快照。供上层在触发被拒时区分“队满（相机未回帧）”与“命令失败”。</summary>
+        public int Count { get { lock (_sync) return _pending.Count; } }
+
+        /// <summary>★第72轮：队列容量（只读）。</summary>
+        public int Capacity { get { return _capacity; } }
+
         /// <summary>★ 2026-09-13：队首（最早一笔在途触发）已等待的毫秒数；无在途记录返回 -1。
         /// FIFO 下队首对应最早那笔触发，其超时可判定"命令成功但一直不回帧"。</summary>
         public double OldestAgeMs()

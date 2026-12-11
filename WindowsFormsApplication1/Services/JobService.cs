@@ -127,11 +127,41 @@ namespace WindowsFormsApplication1
             if (IsContinuous(Myjobs[cameraIndex]) && !string.IsNullOrEmpty(payload.Key))
             {
                 StageContinuousParameter(cameraIndex, payload.Key, payload.Value);
+                // ★第72轮：连续运行模式下通讯触发只把参数带给下一帧，不发软触发（这是设计），
+                //   但原实现静默返回 0，现场会误判成“通讯触发没生效/没拍照”。这里按路限流说明。
+                int now = Environment.TickCount;
+                if (unchecked(now - _continuousStageLogTick[cameraIndex]) >= 10000)
+                {
+                    _continuousStageLogTick[cameraIndex] = now;
+                    _logger.WriteLog("相机" + (cameraIndex + 1) + " 触发模式为“连续运行”：通讯字符已作为参数传入，"
+                        + "不会发送软触发；要按字符拍单张请把该路触发模式改为“通讯触发”（10 秒内不重复）");
+                }
                 return MyCamera.MV_OK;
+            }
+            // ★第72轮：队满拒绝原为静默 -1——现场只看到“触发失败”却不知道是相机一直不回帧。
+            //   这里在调用 send 之前给出带在途数/容量的原因（5s/路限流），上层仍按失败处理。
+            int pending = _pendingTriggers[cameraIndex].Count;
+            if (pending >= _pendingTriggers[cameraIndex].Capacity)
+            {
+                int now = Environment.TickCount;
+                if (unchecked(now - _queueFullLogTick[cameraIndex]) >= 5000)
+                {
+                    _queueFullLogTick[cameraIndex] = now;
+                    _logger.WriteLog("相机" + (cameraIndex + 1) + " 触发被拒绝：待回帧队列已满（"
+                        + pending + "/" + _pendingTriggers[cameraIndex].Capacity
+                        + "），相机连续未回帧，请检查取流/触发线/相机触发模式（5 秒内不重复）");
+                }
+                return -1;
             }
             return _pendingTriggers[cameraIndex].Execute(new CameraTriggerRecord(payload, source),
                 () => TriggerSoftwareCallback(cameraIndex));
         }
+
+        /// <summary>★第72轮：队满拒绝日志限流时戳（按路）。</summary>
+        private readonly int[] _queueFullLogTick = new int[12];
+
+        /// <summary>★第72轮：连续运行模式下“通讯触发只带参数不发软触发”的说明日志限流时戳（按路）。</summary>
+        private readonly int[] _continuousStageLogTick = new int[12];
 
         public void ApplyCommTrigger(Myjob job, int cameraIndex, string selection, string mode,
             string val1, string val2, string inputKey, CommTriggerSource source)
