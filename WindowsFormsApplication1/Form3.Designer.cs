@@ -91,7 +91,6 @@
             this.textBox21 = new System.Windows.Forms.TextBox();
             this.textBox19 = new System.Windows.Forms.TextBox();
             this.textBox18 = new System.Windows.Forms.TextBox();
-            this.textBox26 = new System.Windows.Forms.TextBox();
             this.groupBox3 = new System.Windows.Forms.GroupBox();
             this.labelP1 = new System.Windows.Forms.Label();
             this.labelP2 = new System.Windows.Forms.Label();
@@ -661,22 +660,6 @@
             this.textBox25.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right)));
             this.textBox25.TabIndex = 73;
             // 
-            // textBox26（拍照触发字符）
-            // 
-            this.textBox26.Location = new System.Drawing.Point(490, 470);
-            this.textBox26.Name = "textBox26";
-            this.textBox26.Size = new System.Drawing.Size(120, 21);
-            this.textBox26.TabIndex = 76;
-            // 
-            // label17（拍照触发字符标签）
-            // 
-            this.label17.AutoSize = true;
-            this.label17.Location = new System.Drawing.Point(490, 455);
-            this.label17.Name = "label17";
-            this.label17.Size = new System.Drawing.Size(95, 12);
-            this.label17.TabIndex = 77;
-            this.label17.Text = "拍照触发字符:";
-            // 
             // groupBox3（各相机拍照触发字符）
             // 
             // 
@@ -945,8 +928,6 @@
             this.Controls.Add(this.textBox21);
             this.Controls.Add(this.textBox19);
             this.Controls.Add(this.textBox18);
-            this.Controls.Add(this.textBox26);
-            this.Controls.Add(this.label17);
             this.Controls.Add(this.groupBox3);
             this.Controls.Add(this.label14);
             this.Controls.Add(this.checkBox4);
@@ -1072,7 +1053,6 @@
         private System.Windows.Forms.TextBox textBox21;
         private System.Windows.Forms.TextBox textBox19;
         private System.Windows.Forms.TextBox textBox18;
-        private System.Windows.Forms.TextBox textBox26;
         private System.Windows.Forms.GroupBox groupBox3;
         private System.Windows.Forms.Label labelP1;
         private System.Windows.Forms.Label labelP2;

@@ -6073,9 +6073,13 @@ namespace WindowsFormsApplication1
                                 //   直接丢弃并限流留痕；正常流程 camIdx 由 ParsePathNumberIndex 得到，必在 0..11。
                                 if (camIdx >= 0 && camIdx < 12)
                                 {
+                                    // ★第76轮：实际触发来源的无协议连接必须收到结果，即使该路触发字符为空
+                                    // （空=任意字符）；其他连接仍只按非空 triggerzifuN 配置广播，避免空框串发。
+                                    int sourceNoProtoLink = (frameSrc != null && frameSrc.Proto == NoProtoProto)
+                                        ? frameSrc.LinkId : 0;
                                     _cameraResultWork[camIdx].Enqueue(() =>
                                     {
-                                        WriteNoProtoResultToConfiguredLinks(camIdx, tcpVal, serialVal, sendTcp, sendSerial);
+                                        WriteNoProtoResultToConfiguredLinks(camIdx, tcpVal, serialVal, sendTcp, sendSerial, sourceNoProtoLink);
                                     });
                                 }
                                 else
@@ -8835,7 +8839,7 @@ namespace WindowsFormsApplication1
         /// 就在该连接自己勾选的 TCP客户机/服务器/串口通道上发送（changeok 内部按各自复选框选通道）。
         /// 主界面 TCP使能/串口使能 仍作为总开关，决定发送 tcp/serial 哪一组输出值。
         /// </summary>
-        private void WriteNoProtoResultToConfiguredLinks(int camIdx, string tcpVal, string serialVal, bool sendTcp, bool sendSerial)
+        private void WriteNoProtoResultToConfiguredLinks(int camIdx, string tcpVal, string serialVal, bool sendTcp, bool sendSerial, int sourceNoProtoLink = 0)
         {
             if (camIdx < 0 || camIdx >= 12) return;
             for (int link = 1; link <= 4; link++)
@@ -8854,7 +8858,7 @@ namespace WindowsFormsApplication1
                 bool configured;
                 try { configured = target.HasPhotoTriggerFor(camIdx); }
                 catch { configured = false; }
-                if (!configured) continue;
+                if (!configured && link != sourceNoProtoLink) continue;
                 if (sendTcp)
                 {
                     // ★修复（回归复审）：只走 TCP 通道，避免 tcp/serial 两个值在同一勾选通道上重复发送。
@@ -9816,8 +9820,46 @@ namespace WindowsFormsApplication1
         // 无协议（串口/TCP）触发协议号：与 FINS=1/ModbusTCP=2/ModbusRTU=3 配对，唯一定位“发出触发的那条无协议连接”
         private const int NoProtoProto = 4;
 
+        /// <summary>★第76轮：该路是否属于当前方案的主界面有效流程。
+        /// 流程数=3 时，相机4~12 的通讯配置即使收到值也一律视为无效：不比较、不触发、不写失败/未绑定日志。
+        /// manager 可用时以 JobCount 为准；manager 暂不可用时回退该路 en，避免误放行已停用槽位。</summary>
+        private bool IsActiveWorkflowCamera(int slot)
+        {
+            if (slot < 0 || slot >= 12) return false;
+            try
+            {
+                if (manager1 != null)
+                {
+                    int jobCount = manager1.JobCount;
+                    if (jobCount > 0) return slot < jobCount;
+                }
+            }
+            catch { }
+            try
+            {
+                var job = _jobs == null || _jobs.Myjobs == null ? null : _jobs.Myjobs[slot];
+                return job != null && job.en == 1;
+            }
+            catch { return false; }
+        }
+
         private void DataChange(object sender, Form3.SelectionChangedEventArgs e)
         {
+            // ★第76轮：触发字符必须取自“收到本帧的那条无协议连接”。
+            //   连接1兼容原全局 myjob.triggerZifu；连接2~4 读各自 Form3 的快照，禁止回退连接1，
+            //   否则子连接界面上的字符配置不生效，还会出现“配的是 A，按连接1的 B 触发”。
+            Form3 sourceForm = sender as Form3;
+            if (sourceForm == null && e.LinkId <= 1) sourceForm = frm3;
+            Func<int, string> resolveTriggerZifu = delegate(int slot)
+            {
+                if (!IsActiveWorkflowCamera(slot)) return null;
+                string linkValue;
+                if (sourceForm != null && sourceForm.TryGetPhotoTriggerZifu(slot, out linkValue))
+                    return linkValue;
+                if (e.LinkId > 1)
+                    return null; // 子连接配置不可用：本路不触发，绝不回退连接1
+                return _jobs.Myjobs[slot].triggerZifu ?? "";
+            };
             // ★修复（回审缺陷3）：无协议连接 2~4 的“切方案”事件（e.SchemePath 非空）——
             //   按来源连接路由切型。原实现由子窗直接改写连接 1 主窗的 lujing/zifu、再由 timer10 轮询处理，
             //   多条无协议连接同刻命中不同方案会互相覆盖、且丢失来源连接号。
@@ -9833,12 +9875,16 @@ namespace WindowsFormsApplication1
             // 记录到相机使检测结果能回到发出触发的那条无协议连接（修复结果串到连接 1）。
             int nopSrcLink = e.LinkId;
             for (int slot = 0; slot < 12; slot++)
-                _jobs.StageContinuousParameter(slot, "jieshou", e.Selection);
+            {
+                if (IsActiveWorkflowCamera(slot))
+                    _jobs.StageContinuousParameter(slot, "jieshou", e.Selection);
+            }
             // ★第72轮：相机不存在/未打开的路直接跳过（不发起触发、不打日志）——现场只装了部分相机时，
             //   3~12 路留空（留空=任意字符）会在每个字符上触发并各报一条失败，纯噪音。
-            if (_cameraCtrl.Cameras[0] != null && (string.IsNullOrEmpty(_jobs.myjob1.triggerZifu) || e.Selection == _jobs.myjob1.triggerZifu))
-            {
-                _jobs.myjob1.jieshouZifu = _jobs.myjob1.triggerZifu;
+            string triggerZifu0 = resolveTriggerZifu(0);
+            if (_cameraCtrl.Cameras[0] != null && triggerZifu0 != null && (triggerZifu0.Length == 0 || e.Selection == triggerZifu0))
+                {
+                    _jobs.myjob1.jieshouZifu = triggerZifu0;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(0, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9846,9 +9892,10 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(1, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[1] != null && (string.IsNullOrEmpty(_jobs.myjob2.triggerZifu) || e.Selection == _jobs.myjob2.triggerZifu))
-            {
-                _jobs.myjob2.jieshouZifu = _jobs.myjob2.triggerZifu;
+            string triggerZifu1 = resolveTriggerZifu(1);
+            if (_cameraCtrl.Cameras[1] != null && triggerZifu1 != null && (triggerZifu1.Length == 0 || e.Selection == triggerZifu1))
+                {
+                    _jobs.myjob2.jieshouZifu = triggerZifu1;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(1, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9856,9 +9903,10 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(2, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[2] != null && (string.IsNullOrEmpty(_jobs.myjob3.triggerZifu) || e.Selection == _jobs.myjob3.triggerZifu))
-            {
-                _jobs.myjob3.jieshouZifu = _jobs.myjob3.triggerZifu;
+            string triggerZifu2 = resolveTriggerZifu(2);
+            if (_cameraCtrl.Cameras[2] != null && triggerZifu2 != null && (triggerZifu2.Length == 0 || e.Selection == triggerZifu2))
+                {
+                    _jobs.myjob3.jieshouZifu = triggerZifu2;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(2, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9866,9 +9914,10 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(3, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[3] != null && (string.IsNullOrEmpty(_jobs.myjob4.triggerZifu) || e.Selection == _jobs.myjob4.triggerZifu))
-            {
-                _jobs.myjob4.jieshouZifu = _jobs.myjob4.triggerZifu;
+            string triggerZifu3 = resolveTriggerZifu(3);
+            if (_cameraCtrl.Cameras[3] != null && triggerZifu3 != null && (triggerZifu3.Length == 0 || e.Selection == triggerZifu3))
+                {
+                    _jobs.myjob4.jieshouZifu = triggerZifu3;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(3, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9876,9 +9925,10 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(4, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[4] != null && (string.IsNullOrEmpty(_jobs.myjob5.triggerZifu) || e.Selection == _jobs.myjob5.triggerZifu))
-            {
-                _jobs.myjob5.jieshouZifu = _jobs.myjob5.triggerZifu;
+            string triggerZifu4 = resolveTriggerZifu(4);
+            if (_cameraCtrl.Cameras[4] != null && triggerZifu4 != null && (triggerZifu4.Length == 0 || e.Selection == triggerZifu4))
+                {
+                    _jobs.myjob5.jieshouZifu = triggerZifu4;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(4, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9886,9 +9936,10 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(5, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[5] != null && (string.IsNullOrEmpty(_jobs.myjob6.triggerZifu) || e.Selection == _jobs.myjob6.triggerZifu))
-            {
-                _jobs.myjob6.jieshouZifu = _jobs.myjob6.triggerZifu;
+            string triggerZifu5 = resolveTriggerZifu(5);
+            if (_cameraCtrl.Cameras[5] != null && triggerZifu5 != null && (triggerZifu5.Length == 0 || e.Selection == triggerZifu5))
+                {
+                    _jobs.myjob6.jieshouZifu = triggerZifu5;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(5, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9896,9 +9947,10 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(6, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[6] != null && (string.IsNullOrEmpty(_jobs.myjob7.triggerZifu) || e.Selection == _jobs.myjob7.triggerZifu))
-            {
-                _jobs.myjob7.jieshouZifu = _jobs.myjob7.triggerZifu;
+            string triggerZifu6 = resolveTriggerZifu(6);
+            if (_cameraCtrl.Cameras[6] != null && triggerZifu6 != null && (triggerZifu6.Length == 0 || e.Selection == triggerZifu6))
+                {
+                    _jobs.myjob7.jieshouZifu = triggerZifu6;
                 // ch:触发命令 | en:Trigger command
                 int nRet = _jobs.RequestTrigger(6, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
@@ -9906,45 +9958,50 @@ namespace WindowsFormsApplication1
                     LogNoProtoTriggerFail(7, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[7] != null && (string.IsNullOrEmpty(_jobs.myjob8.triggerZifu) || e.Selection == _jobs.myjob8.triggerZifu))
-            {
-                _jobs.myjob8.jieshouZifu = _jobs.myjob8.triggerZifu;
+            string triggerZifu7 = resolveTriggerZifu(7);
+            if (_cameraCtrl.Cameras[7] != null && triggerZifu7 != null && (triggerZifu7.Length == 0 || e.Selection == triggerZifu7))
+                {
+                    _jobs.myjob8.jieshouZifu = triggerZifu7;
                 int nRet = _jobs.RequestTrigger(7, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
                     LogNoProtoTriggerFail(8, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[8] != null && (string.IsNullOrEmpty(_jobs.myjob9.triggerZifu) || e.Selection == _jobs.myjob9.triggerZifu))
-            {
-                _jobs.myjob9.jieshouZifu = _jobs.myjob9.triggerZifu;
+            string triggerZifu8 = resolveTriggerZifu(8);
+            if (_cameraCtrl.Cameras[8] != null && triggerZifu8 != null && (triggerZifu8.Length == 0 || e.Selection == triggerZifu8))
+                {
+                    _jobs.myjob9.jieshouZifu = triggerZifu8;
                 int nRet = _jobs.RequestTrigger(8, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
                     LogNoProtoTriggerFail(9, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[9] != null && (string.IsNullOrEmpty(_jobs.myjob10.triggerZifu) || e.Selection == _jobs.myjob10.triggerZifu))
-            {
-                _jobs.myjob10.jieshouZifu = _jobs.myjob10.triggerZifu;
+            string triggerZifu9 = resolveTriggerZifu(9);
+            if (_cameraCtrl.Cameras[9] != null && triggerZifu9 != null && (triggerZifu9.Length == 0 || e.Selection == triggerZifu9))
+                {
+                    _jobs.myjob10.jieshouZifu = triggerZifu9;
                 int nRet = _jobs.RequestTrigger(9, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
                     LogNoProtoTriggerFail(10, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[10] != null && (string.IsNullOrEmpty(_jobs.myjob11.triggerZifu) || e.Selection == _jobs.myjob11.triggerZifu))
-            {
-                _jobs.myjob11.jieshouZifu = _jobs.myjob11.triggerZifu;
+            string triggerZifu10 = resolveTriggerZifu(10);
+            if (_cameraCtrl.Cameras[10] != null && triggerZifu10 != null && (triggerZifu10.Length == 0 || e.Selection == triggerZifu10))
+                {
+                    _jobs.myjob11.jieshouZifu = triggerZifu10;
                 int nRet = _jobs.RequestTrigger(10, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
                     LogNoProtoTriggerFail(11, nRet);
                 }
             }
-            if (_cameraCtrl.Cameras[11] != null && (string.IsNullOrEmpty(_jobs.myjob12.triggerZifu) || e.Selection == _jobs.myjob12.triggerZifu))
-            {
-                _jobs.myjob12.jieshouZifu = _jobs.myjob12.triggerZifu;
+            string triggerZifu11 = resolveTriggerZifu(11);
+            if (_cameraCtrl.Cameras[11] != null && triggerZifu11 != null && (triggerZifu11.Length == 0 || e.Selection == triggerZifu11))
+                {
+                    _jobs.myjob12.jieshouZifu = triggerZifu11;
                 int nRet = _jobs.RequestTrigger(11, new System.Collections.Generic.KeyValuePair<string, string>("jieshou", e.Selection), new CommTriggerSource(nopSrcLink, NoProtoProto, e.Selection));
                 if (MyCamera.MV_OK != nRet)
                 {
@@ -10123,6 +10180,7 @@ namespace WindowsFormsApplication1
                 for (int i = 0; i < 12; i++)
                 {
                     if (e.Camera != (i + 1).ToString()) continue;
+                    if (!IsActiveWorkflowCamera(i)) continue;
 
                     // 阶段 5：记下本次检测由哪条连接触发，检测结果只回写给这条连接。
                     // 阶段 7：同时记下协议（1=FINS），与 linkId 配对才能唯一定位一条连接。
@@ -10238,6 +10296,7 @@ namespace WindowsFormsApplication1
                 for (int i = 0; i < 12; i++)
                 {
                     if (e.Camera != (i + 1).ToString()) continue;
+                    if (!IsActiveWorkflowCamera(i)) continue;
                     // 阶段 7：补齐触发来源（原缺失，导致连接 2~4 触发的结果被广播回连接 1）
                     // 阶段 7 补强：连接2~4 触发参数取该连接自己 camera_dic 的绑定（对齐 FINS TryGetLinkCamera）
                     string[] linkCam;
@@ -10348,6 +10407,7 @@ namespace WindowsFormsApplication1
                 for (int i = 0; i < 12; i++)
                 {
                     if (e.Camera != (i + 1).ToString()) continue;
+                    if (!IsActiveWorkflowCamera(i)) continue;
                     // 阶段 7：补齐触发来源（原缺失，导致连接 2~4 触发的结果被广播回连接 1）
                     // 阶段 7 补强：连接2~4 触发参数取该连接自己 camera_dic 的绑定（对齐 FINS TryGetLinkCamera）
                     string[] linkCam;

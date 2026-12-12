@@ -64,6 +64,7 @@ namespace WindowsFormsApplication1
         private readonly byte[] _tcpRecvBuffer = new byte[64 * 1024];   // TCP 接收缓冲（复用，避免每帧分配 3MB）
         private volatile bool _tcpClientNeedReconnect = false;           // TCP 客户机断线重连标志（独立，不依赖 monitor 字符串）
         private string _serialBuf = "";                                  // 串口无协议组帧缓冲
+        private bool _serialSawLf;                                       // 一旦收到换行，就按换行协议组帧，禁止半包提前匹配
         // ★ P3.1 + 回归分析修复：切型串与方案路径必须来自同一时刻，且后台接收线程不得碰控件。
         //   原实现触发串读缓存、方案路径用 SafeRead 同步 Invoke 回 UI——两者不同源（编辑路径瞬间可能
         //   "旧串+新路径"），且 UI 忙时接收线程会被 Invoke 拖住。现两组串装进同一份不可变快照，
@@ -165,16 +166,15 @@ namespace WindowsFormsApplication1
                 textBox22.Text = wdini.ReadString("change", "6", "");
                 textBox25.Text = wdini.ReadString("change", "7", "");
                 textBox24.Text = wdini.ReadString("change", "8", "");
-                // 拍照触发字符：从 ini 读取，并实时同步到各相机 triggerZifu（不依赖 VP 方案）
-                textBox26.Text = wdini.ReadString("change", "triggerzifu", "");
-                textBox26.TextChanged += textBox26_TextChanged;
-                if (f1 != null && IsMainWindow) f1.SetTriggerZifu(textBox26.Text);
+                // 拍照触发字符：以 12 个相机独立输入框为准。
+                // 旧版右侧“批量拍照触发字符”已移除；ini 中旧 triggerzifu 仅在 triggerzifuN 缺省时继承。
+                string legacyBatchTrigger = wdini.ReadString("change", "triggerzifu", "");
+                if (f1 != null && IsMainWindow) f1.SetTriggerZifu(legacyBatchTrigger);
                 // 各相机独立拍照触发字符
                 _photoBoxes = new TextBox[] { textBoxP1, textBoxP2, textBoxP3, textBoxP4, textBoxP5, textBoxP6, textBoxP7, textBoxP8, textBoxP9, textBoxP10, textBoxP11, textBoxP12 };
                 for (int _pi = 0; _pi < 12; _pi++)
                 {
-                    string _batch = textBox26.Text;
-                    _photoBoxes[_pi].Text = wdini.ReadString("change", "triggerzifu" + (_pi + 1), _batch);
+                    _photoBoxes[_pi].Text = wdini.ReadString("change", "triggerzifu" + (_pi + 1), legacyBatchTrigger);
                     _photoBoxes[_pi].TextChanged += photoTrigger_TextChanged;
                     if (f1 != null && IsMainWindow) f1.SetTriggerZifu(_pi, _photoBoxes[_pi].Text);
                 }
@@ -1242,6 +1242,7 @@ namespace WindowsFormsApplication1
                         {
                             // 组帧：按换行/累积缓冲匹配，解决串口分片导致切型失败
                             _serialBuf += strReceive;
+                            if (_serialBuf.IndexOf('\n') >= 0) _serialSawLf = true;
                             while (_serialBuf.Length > 0)
                             {
                                 int idx = _serialBuf.IndexOf('\n');
@@ -1557,18 +1558,6 @@ namespace WindowsFormsApplication1
             }
         }
 
-        private void textBox26_TextChanged(object sender, EventArgs e)
-        {
-            // 批量框：把值应用到全部 12 台相机，并同步各相机独立输入框
-            if (f1 != null && IsMainWindow) f1.SetTriggerZifu(textBox26.Text);
-            if (_photoBoxes != null)
-            {
-                for (int _pi = 0; _pi < 12; _pi++)
-                    _photoBoxes[_pi].Text = textBox26.Text;
-            }
-            SyncPhotoTriggerCache();   // ★配置触发即配置反馈：批量变化后刷新
-        }
-
         private void photoTrigger_TextChanged(object sender, EventArgs e)
         {
             // 单相机拍照触发字符变动，按控件名解析相机索引（textBoxP1..P12 -> 0..11）
@@ -1594,12 +1583,28 @@ namespace WindowsFormsApplication1
             _photoTrigCache = arr;
         }
 
-        /// <summary>该无协议连接是否为这台相机配置了拍照触发（无协议下"配置触发即配置反馈"）。</summary>
+        /// <summary>该无协议连接是否为这台相机配置了非空触发字符（无协议下“配置触发即配置反馈”）。
+        /// 注意：空字符=任意字符触发，但无法区分“启用任意字符”与“该连接未配置此相机”，
+        /// 因此跨连接广播仍沿用非空口径；本次实际触发来源连接由主窗单独保证回传。</summary>
         public bool HasPhotoTriggerFor(int camIndex)
         {
             if (camIndex < 0 || camIndex >= 12) return false;
             string[] snap = _photoTrigCache;
             return snap != null && camIndex < snap.Length && !string.IsNullOrWhiteSpace(snap[camIndex]);
+        }
+
+        /// <summary>读取本无协议连接自己的某相机触发字符快照。
+        /// 返回 false 表示该连接尚未初始化/没有这一路配置，调用方不得回退到其他连接的字符。</summary>
+        public bool TryGetPhotoTriggerZifu(int camIndex, out string triggerZifu)
+        {
+            triggerZifu = null;
+            if (camIndex < 0 || camIndex >= 12) return false;
+            var boxes = _photoBoxes;
+            string[] snap = _photoTrigCache;
+            if (boxes == null || camIndex >= boxes.Length || boxes[camIndex] == null
+                || snap == null || camIndex >= snap.Length) return false;
+            triggerZifu = snap[camIndex] ?? "";
+            return true;
         }
 
         private void button5_Click(object sender, EventArgs e)
@@ -1613,7 +1618,7 @@ namespace WindowsFormsApplication1
             wdini.WriteString("change", "6", textBox22.Text);
             wdini.WriteString("change", "7", textBox25.Text);
             wdini.WriteString("change", "8", textBox24.Text);
-            wdini.WriteString("change", "triggerzifu", textBox26.Text);
+            // 旧批量键 triggerzifu 不再写回，避免已删除的隐藏配置继续覆盖新相机的缺省值。
             if (_photoBoxes != null)
                 for (int _pi = 0; _pi < 12; _pi++)
                     wdini.WriteString("change", "triggerzifu" + (_pi + 1), _photoBoxes[_pi].Text);
@@ -1764,7 +1769,7 @@ namespace WindowsFormsApplication1
         /// 表现为“串口收到 1、相机就是不拍”。</summary>
         private void DispatchKnownTokenWithoutNewline()
         {
-            if (_serialBuf.Length == 0 || _serialBuf.IndexOf('\n') >= 0) return;
+            if (_serialSawLf || _serialBuf.Length == 0 || _serialBuf.IndexOf('\n') >= 0) return;
             string token = _serialBuf.Trim().TrimEnd('\r', '\0');
             if (token.Length == 0) return;
             if (IsConfiguredFrameToken(token))
@@ -1793,6 +1798,9 @@ namespace WindowsFormsApplication1
             {
                 for (int i = 0; i < photos.Length; i++)
                 {
+                    // 空触发字符的公开语义是“任意字符触发”：任意非空完整帧都应立即派发，
+                    // 否则无换行协议下缓冲永远无法与空串相等，相机不会触发。
+                    if (photos[i] != null && photos[i].Length == 0) return true;
                     string v = photos[i];
                     if (!string.IsNullOrWhiteSpace(v) && v.Trim() == token) return true;
                 }

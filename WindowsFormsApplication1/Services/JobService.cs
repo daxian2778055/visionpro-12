@@ -166,9 +166,10 @@ namespace WindowsFormsApplication1
         public void ApplyCommTrigger(Myjob job, int cameraIndex, string selection, string mode,
             string val1, string val2, string inputKey, CommTriggerSource source)
         {
-            if (!CommTriggerHelper.CheckTriggerCondition(selection, mode, val1, val2)) return;
+            // ★第76轮：流程数/使能门控必须先于条件比较和任何失败日志，超出当前方案的通讯配置静默忽略。
             if (JobManager == null || cameraIndex < 0 || cameraIndex >= 12) return;
             if (JobManager.JobCount <= cameraIndex || job == null || job.en != 1) return;
+            if (!CommTriggerHelper.CheckTriggerCondition(selection, mode, val1, val2)) return;
             if (_cameraCtrl.Cameras[cameraIndex] == null || !CommTriggerArmed) return;
             int result = RequestTrigger(cameraIndex, new KeyValuePair<string, string>(inputKey, selection), source);
             if (result != MyCamera.MV_OK)

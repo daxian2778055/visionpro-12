@@ -209,7 +209,7 @@ namespace WindowsFormsApplication1
                 {
                     textBox3, textBox4, textBox5, textBox6, textBox9, txtFileName,
                     textBox10, textBox11, textBox12, textBox13, textBox14, textBox15, textBox16, textBox17,
-                    textBox18, textBox19, textBox20, textBox21, textBox22, textBox23, textBox24, textBox25, textBox26
+                    textBox18, textBox19, textBox20, textBox21, textBox22, textBox23, textBox24, textBox25
                 })
                     StyleTextBox(box, false);
 
