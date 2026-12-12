@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "EB149F27361C792916E5371860C0350C60E398AB90956154C9F9190164F52102"
+        "sha256":  "588B9F49BC9F9C11573E7A64EB6ED5E413D0E1259CB00C528E3476C9B6873F9B"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -109,7 +109,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera58Events.cs",
-        "sha256":  "F42A1A0C26CDEB5B20E47228E53AF46E215A8C8E68B3FE2120A74B9447047E27"
+        "sha256":  "52AA096F7223A5272BB8690A7412B37D5C030268C53D15B5E61D42DE21643631"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera912Events.cs",
@@ -117,7 +117,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "B3170EA50EFE0462745E10CBBB2373DE84F3546C437EB57A6AD0D8C519ECAF7D"
+        "sha256":  "E48B2EAC0A7091FC1DCDD710E165324DA5B056183E626FB0E12964C074FD7134"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
@@ -125,7 +125,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
-        "sha256":  "44D364817E96387478ABB78E60C50A1F3E01E884DFC63EF0E605E92D245E8CAC"
+        "sha256":  "4E53CFFCBCA2E853CE92EF5C5A806D9EF05A4AC5BB7DD776E428309395210EA9"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.ErrorDisplay.cs",
@@ -153,7 +153,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form3.cs",
-        "sha256":  "F6FCC1BFA78DB3C1B74040C1AAC504017B9F7C139CB574C2D8461731513E83B5"
+        "sha256":  "154C9DE37CBACAA23225A12CCF8ABCC85734100D21D22DF762820688DC36C072"
     },
     {
         "path":  "WindowsFormsApplication1/Form3.Designer.cs",
@@ -469,7 +469,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/FormCommManager.cs",
-        "sha256":  "47FAC3B9705458A8FDA452544BE6F4754E0ABEFDA2ADCD24B86EF65DEF40E9FC"
+        "sha256":  "C074C9F07D794E4483E9A2DDD94C4A43350B223BB65AAB4F5D6C6BE577074CB6"
     },
     {
         "path":  "WindowsFormsApplication1/Services/FormCommManager.Designer.cs",
