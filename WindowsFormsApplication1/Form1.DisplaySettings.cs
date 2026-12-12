@@ -53,7 +53,11 @@ namespace WindowsFormsApplication1
                     if (displays[i] != null)
                         displays[i].Visible = enabled;
                     if (_rawBox[i - 1] != null)
-                        _rawBox[i - 1].Visible = enabled && IsRawDisplayActive(i - 1);
+                    {
+                        bool rawVisible = enabled && ShouldShowRawHost(i - 1);
+                        if (rawVisible && !_rawBox[i - 1].Visible) _rawBox[i - 1].BringToFront();
+                        _rawBox[i - 1].Visible = rawVisible;
+                    }
                 }
                 UpdateTabNavVisibility();
                 if (_layoutMode == "Row")
@@ -263,6 +267,12 @@ namespace WindowsFormsApplication1
                 }
                 if (displays[i] != null)
                     displays[i].Visible = enabled;
+                if (_rawBox[i - 1] != null)
+                {
+                    bool rawVisible = enabled && ShouldShowRawHost(i - 1);
+                    if (rawVisible && !_rawBox[i - 1].Visible) _rawBox[i - 1].BringToFront();
+                    _rawBox[i - 1].Visible = rawVisible;
+                }
             }
 
             _jobs.myjob1.record[0] = 100f / cols;
@@ -1794,6 +1804,27 @@ namespace WindowsFormsApplication1
         private readonly ContextMenuStrip[] _rawDisplayMenu = new ContextMenuStrip[12];
         private readonly string[] _rawResultText = new string[12];
         private readonly int[] _rawResultArgb = new int[12];
+        private readonly Size[] _rawPreviewSize = new Size[12];
+        private readonly bool[] _rawFirstFrameLogged = new bool[12];
+        private readonly int[] _rawLastEnqueueTick = new int[12];
+        private readonly int[] _rawLastTextTick = new int[12];
+        private readonly bool[] _rawFallbackActive = new bool[12];
+        private readonly bool[] _rawHasFrame = new bool[12];
+        // ch:第79轮：原图模式跳过了每帧 CreateLastRunRecord；切回结果时若没有新检测，ActiveX 里可能
+        //   根本没有可显示的 Record。每路只保留最近一次成功创建的 record 引用，切回时先重新挂载。
+        private readonly ICogRecord[] _lastResultRecord = new ICogRecord[12];
+        private readonly CogToolBlock[] _lastResultBlock = new CogToolBlock[12];
+        // ch:第81轮：block.Run 后，最近一次 CreateLastRunRecord 之前置 1。
+        //   原图模式会跳过逐帧 record 创建；切回结果时若仍为 1，绝不能把进入原图前的旧 record 当最新结果复用。
+        private readonly int[] _resultRecordDirty = new int[12];
+        private readonly int[] _resultRecordVersion = new int[12];
+        private readonly int[] _resultRestoreInFlight = new int[12];
+        private readonly int[] _displayEpoch = new int[12];
+        // ch:第78轮：LockBits 采样缓冲按路复用。每路 getrecord 由 recordBusy 串行，
+        //   因此同一槽位不会并发进入 BuildRawPreviewBitmap；避免每帧在 LOH 上反复分配目标缓冲。
+        private readonly byte[][] _rawSrcRowBuffers = new byte[12][];
+        private readonly byte[][] _rawDstBuffers = new byte[12][];
+        private const int RawDisplayIntervalMs = 100; // 与正泰一致：每路最多 10fps 预览，首帧不受限
         private EventHandler[] _cameraDoubleClickHandlers;
         private volatile int _activeRoiEditSlot = -1;
 
@@ -1866,20 +1897,26 @@ namespace WindowsFormsApplication1
                 ApplyCameraDisplayMode(i);
         }
 
+        /// <summary>该路是否正在进行 ROI 交互。所有会重设 Record 的异步上屏都必须避让，
+        /// 否则即使检测线程跳过了渲染，排队中的旧 record 或“补取 record”仍可能清掉刚添加的手柄。</summary>
+        private bool IsRoiInteractionActive(int slot)
+        {
+            if (slot < 0 || slot >= 12) return false;
+            if (slot == _activeRoiEditSlot) return true;
+            try
+            {
+                var jobs = _jobs;
+                return jobs != null && jobs.Myjobs != null && slot < jobs.Myjobs.Length
+                    && jobs.Myjobs[slot] != null && jobs.Myjobs[slot].roi;
+            }
+            catch { return false; }
+        }
+
         /// <summary>该路当前是否真正使用原图：用户选择原图，且没有正在进行的 ROI 交互。</summary>
         private bool IsRawDisplayActive(int slot)
         {
             if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return false;
-            if (slot == _activeRoiEditSlot) return false;
-            try
-            {
-                var jobs = _jobs;
-                if (jobs != null && jobs.Myjobs != null && slot < jobs.Myjobs.Length
-                    && jobs.Myjobs[slot] != null && jobs.Myjobs[slot].roi)
-                    return false;
-            }
-            catch { }
-            return true;
+            return !IsRoiInteractionActive(slot);
         }
 
         /// <summary>检测线程写入本帧结果快照；字符串赋值为原子引用，UI 只读取不可变文本。</summary>
@@ -1942,27 +1979,54 @@ namespace WindowsFormsApplication1
             var pb = new PictureBox();
             pb.SizeMode = PictureBoxSizeMode.Zoom;
             pb.BackColor = Color.FromArgb(255, 60, 60, 60);
+            _rawPreviewSize[slot] = cd.ClientSize;
+            // ★第80轮（真机复现实锤）：TLP 同格放入 PictureBox 后，GetCellPosition 仍读 0,0，
+            //   但 GetPositionFromControl/Bounds 已被布局到第 1 列。继续设置 Cell 无法解决。
+            //   先在原单元格放唯一视口 Panel，再把 Cog 与 PB 都移入 Panel 并 Dock=Fill；
+            //   外层 TLP 只看到一个图像控件，右侧按钮列保持原结构。
             var tlp = cd.Parent as TableLayoutPanel;
-            if (tlp != null)
+            if (tlp != null && _rawViewport[slot] == null)
             {
                 var cell = tlp.GetCellPosition(cd);
-                tlp.Controls.Add(pb, cell.Column, cell.Row);
-                pb.Dock = DockStyle.Fill;
+                if (cell.Column < 0 || cell.Row < 0 || tlp.GetControlFromPosition(cell.Column, cell.Row) != cd)
+                    cell = tlp.GetPositionFromControl(cd);
+                if (cell.Column < 0 || cell.Row < 0 || tlp.GetControlFromPosition(cell.Column, cell.Row) != cd)
+                    cell = new TableLayoutPanelCellPosition(0, 0);
+
+                var viewport = new Panel();
+                viewport.Dock = DockStyle.Fill;
+                viewport.Margin = cd.Margin;
+                viewport.Padding = Padding.Empty;
+                viewport.BackColor = Color.FromArgb(255, 60, 60, 60);
+                tlp.Controls.Add(viewport, cell.Column, cell.Row);
+                tlp.SetCellPosition(viewport, cell);
+                tlp.SetColumnSpan(viewport, tlp.GetColumnSpan(cd));
+                tlp.SetRowSpan(viewport, tlp.GetRowSpan(cd));
+                // 先加 viewport，再把 cd 移入，避免原单元格短暂无图像控件。
+                viewport.Controls.Add(cd);
+                cd.Dock = DockStyle.Fill;
+                // 外边距已由 viewport 承担；Cog 在视口内不再重复留 2px，避免画面比迁移前再缩小一圈。
+                cd.Margin = Padding.Empty;
+                _rawViewport[slot] = viewport;
             }
-            else
+            Control imageParent = _rawViewport[slot] ?? cd.Parent;
+            pb.Parent = imageParent;
+            pb.Dock = DockStyle.Fill;
+            pb.Margin = Padding.Empty;
+            if (_rawViewport[slot] == null && imageParent != null)
             {
-                pb.Parent = cd.Parent;
-                pb.Dock = cd.Dock;
-                if (pb.Dock == DockStyle.None)
-                {
-                    pb.Bounds = cd.Bounds;
-                    pb.Anchor = cd.Anchor;
-                }
+                pb.Bounds = cd.Bounds;
+                pb.Anchor = cd.Anchor;
             }
             var handler = _cameraDoubleClickHandlers != null && slot < _cameraDoubleClickHandlers.Length
                 ? _cameraDoubleClickHandlers[slot] : null;
             if (handler != null) pb.DoubleClick += handler;
             pb.ContextMenuStrip = _rawDisplayMenu[slot];
+            pb.Resize += delegate
+            {
+                Size client = pb.ClientSize;
+                if (client.Width >= 32 && client.Height >= 32) _rawPreviewSize[slot] = client;
+            };
 
             var label = new Label();
             label.Dock = DockStyle.Top;
@@ -1981,6 +2045,207 @@ namespace WindowsFormsApplication1
             pb.Controls.Add(label);
             _rawResultLabel[slot] = label;
             _rawBox[slot] = pb;
+        }
+
+        /// <summary>第78轮：与正泰 BuildPreviewBitmap 同口径的 LockBits 稀疏采样缩放。
+        /// 只支持相机直出的 8bpp 灰度和 24bpp；其他格式返回 null，由调用方走 ICogImage 兜底。
+        /// 源 Bitmap 仍归检测线程所有，本方法只读取；返回独立小图，调用方负责交接/Dispose。</summary>
+        private Bitmap BuildRawPreviewBitmap(int slot, Bitmap src)
+        {
+            if (src == null || src.Width <= 0 || src.Height <= 0) return null;
+            if (slot < 0 || slot >= 12) return null;
+            int sw = src.Width, sh = src.Height;
+            PixelFormat fmt = src.PixelFormat;
+            bool mono = fmt == PixelFormat.Format8bppIndexed;
+            bool color = fmt == PixelFormat.Format24bppRgb;
+            if (!mono && !color) return null;
+
+            Bitmap dst = null;
+            try
+            {
+                Size box = _rawPreviewSize[slot];
+                int boxW = box.Width >= 32 ? box.Width : 480;
+                int boxH = box.Height >= 32 ? box.Height : 270;
+                // ch:与 PictureBox.Zoom 一致：等比完整显示，不放大、不裁剪。
+                double scale = Math.Min(boxW / (double)sw, boxH / (double)sh);
+                if (scale > 1.0) scale = 1.0;
+                int dw = Math.Max(1, (int)(sw * scale));
+                int dh = Math.Max(1, (int)(sh * scale));
+
+                // ch:小图/无需缩小时仍生成独立 24bpp 副本，避免把 8bpp 索引图直接交给 UI
+                //   （UI 不共享源 Bitmap，源在 getrecord 返回后即释放）。
+                dst = new Bitmap(dw, dh, PixelFormat.Format24bppRgb);
+                BitmapData sd = null;
+                BitmapData dd = null;
+                try
+                {
+                    sd = src.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, fmt);
+                    dd = dst.LockBits(new Rectangle(0, 0, dw, dh), ImageLockMode.WriteOnly, PixelFormat.Format24bppRgb);
+                    int srcStride = sd.Stride;
+                    int srcRowBytes = Math.Abs(srcStride);
+                    byte[] srcRow = _rawSrcRowBuffers[slot];
+                    if (srcRow == null || srcRow.Length < srcRowBytes)
+                    {
+                        srcRow = new byte[srcRowBytes];
+                        _rawSrcRowBuffers[slot] = srcRow;
+                    }
+                    int dstStride = dd.Stride;
+                    int dstBytes = dstStride * dh;
+                    byte[] dstBuf = _rawDstBuffers[slot];
+                    if (dstBuf == null || dstBuf.Length < dstBytes)
+                    {
+                        dstBuf = new byte[dstBytes];
+                        _rawDstBuffers[slot] = dstBuf;
+                    }
+                    // ch:目标初始化为背景色；灰度输出 B/G/R 三通道同值，不依赖源索引调色板。
+                    for (int i = 0; i + 2 < dstBytes; i += 3)
+                    {
+                        dstBuf[i] = 60;
+                        dstBuf[i + 1] = 60;
+                        dstBuf[i + 2] = 60;
+                    }
+                    double sx = sw / (double)dw;
+                    double sy = sh / (double)dh;
+                    for (int y = 0; y < dh; y++)
+                    {
+                        int srcY = (int)((y + 0.5) * sy);
+                        if (srcY < 0) srcY = 0;
+                        if (srcY >= sh) srcY = sh - 1;
+                        IntPtr srcRowPtr = IntPtr.Add(sd.Scan0, srcY * srcStride);
+                        Marshal.Copy(srcRowPtr, srcRow, 0, srcRowBytes);
+                        int dstRow = y * dstStride;
+                        for (int x = 0; x < dw; x++)
+                        {
+                            int srcX = (int)((x + 0.5) * sx);
+                            if (srcX < 0) srcX = 0;
+                            if (srcX >= sw) srcX = sw - 1;
+                            int di = dstRow + x * 3;
+                            if (mono)
+                            {
+                                byte v = srcRow[srcX];
+                                dstBuf[di] = v;
+                                dstBuf[di + 1] = v;
+                                dstBuf[di + 2] = v;
+                            }
+                            else
+                            {
+                                int si = srcX * 3;
+                                dstBuf[di] = srcRow[si];
+                                dstBuf[di + 1] = srcRow[si + 1];
+                                dstBuf[di + 2] = srcRow[si + 2];
+                            }
+                        }
+                    }
+                    Marshal.Copy(dstBuf, 0, dd.Scan0, dstBytes);
+                }
+                finally
+                {
+                    if (dd != null) dst.UnlockBits(dd);
+                    if (sd != null) src.UnlockBits(sd);
+                }
+                return dst;
+            }
+            catch (Exception ex)
+            {
+                if (dst != null) { try { dst.Dispose(); } catch { } }
+                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                    "raw-preview-build-" + slot,
+                    m => _logger.WriteLog(m),
+                    "相机" + (slot + 1) + " 原图预览生成失败: " + ex.Message, 10000);
+                return null;
+            }
+        }
+
+        /// <summary>第78轮：结果文字刷新与图像帧节流解耦。图像 10fps，文字最多 5fps；
+        /// 即使本帧图像因节拍被跳过，检测结果也不会一直停留在上一次上屏的文本。
+        /// 只有原图宿主已有图时才刷新，避免 VisionPro 模式/首帧未到时在后台创建控件。</summary>
+        private void UpdateRawResultText(int slot, string output1, string output3, double runtimeMs, bool force)
+        {
+            if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return;
+            // 先保存结果：首帧 ShowRawFrame 可能晚于检测结束才执行，上屏时直接读这份最新文本。
+            SetRawResultSnapshot(slot, output1, output3, runtimeMs);
+            if (!Volatile.Read(ref _rawHasFrame[slot])) return;
+            if (!force && unchecked(Environment.TickCount - _rawLastTextTick[slot]) < 200) return;
+            _rawLastTextTick[slot] = Environment.TickCount;
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            try
+            {
+                if (InvokeRequired)
+                    BeginInvoke(new Action<int>(RefreshRawResultLabel), slot);
+                else
+                    RefreshRawResultLabel(slot);
+            }
+            catch { }
+        }
+
+        private void RefreshRawResultLabel(int slot)
+        {
+            if (slot < 0 || slot >= 12) return;
+            var label = _rawResultLabel[slot];
+            if (label == null || label.IsDisposed) return;
+            string text = _rawResultText[slot];
+            if (!string.IsNullOrEmpty(text)) label.Text = text;
+            label.ForeColor = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
+        }
+
+        /// <summary>第78轮：在 block.Run() 之前把本帧原图投递到 UI。
+        /// 返回 true 表示“本帧原图已处理”（未到节拍/上一帧仍在显示/已成功投递），
+        /// 调用方据此跳过检测后的第二次取图；返回 false 表示预览生成失败，保留检测后 record 兜底。</summary>
+        private bool TryQueueRawPreviewBeforeRun(int slot, Bitmap source, CogToolBlock block)
+        {
+            if (slot < 0 || slot >= 12 || !IsRawDisplayActive(slot)) return false;
+            int epoch = CaptureDisplayEpoch(slot);
+            int now = Environment.TickCount;
+            if (_rawLastEnqueueTick[slot] != 0
+                && unchecked(now - _rawLastEnqueueTick[slot]) < RawDisplayIntervalMs)
+                return true; // 本帧按节拍丢弃，但检测后也不再重复生成
+            if (System.Threading.Interlocked.CompareExchange(ref _renderBusy[slot], 1, 0) != 0)
+                return true; // 上一帧还在 UI 单飞中，避免消息队列积压
+
+            _rawLastEnqueueTick[slot] = now;
+            Bitmap preview = BuildRawPreviewBitmap(slot, source);
+            if (preview == null)
+            {
+                // 离线 JPG/PNG 可能是 32bpp 等格式：从刚写入 block 的 Input 转一次。
+                try
+                {
+                    if (block != null && block.Inputs.Contains("Input")
+                        && block.Inputs["Input"].Value is ICogImage inputImage)
+                    {
+                        using (Bitmap inputBitmap = inputImage.ToBitmap())
+                            preview = BuildRawPreviewBitmap(slot, inputBitmap);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                        "raw-pre-run-input-" + slot,
+                        m => _logger.WriteLog(m),
+                        "相机" + (slot + 1) + " 检测前原图转换失败: " + ex.Message, 10000);
+                }
+            }
+            if (preview == null)
+            {
+                Volatile.Write(ref _renderBusy[slot], 0);
+                return false;
+            }
+            if (!TryBeginInvoke(() => ShowRawFrame(slot, preview, epoch)))
+            {
+                preview.Dispose();
+                Volatile.Write(ref _renderBusy[slot], 0);
+            }
+            return true;
+        }
+
+        private int CaptureDisplayEpoch(int slot)
+        {
+            return Volatile.Read(ref _displayEpoch[slot]);
+        }
+
+        private void InvalidateDisplayEpoch(int slot)
+        {
+            if (slot < 0 || slot >= 12) return;
+            System.Threading.Interlocked.Increment(ref _displayEpoch[slot]);
         }
 
         private sealed class DisplayMenuTag
@@ -2038,6 +2303,14 @@ namespace WindowsFormsApplication1
             if (slot >= 0) ApplyCameraDisplayMode(slot);
         }
 
+        /// <summary>是否真正显示 PictureBox。切到原图但首帧尚未到达、或本帧显式回退 VisionPro 时为 false，
+        /// 避免把已有画面隐藏成空白。UI 线程读取；Image 引用只在 UI 线程更换。</summary>
+        private bool ShouldShowRawHost(int slot)
+        {
+            if (slot < 0 || slot >= 12 || !IsRawDisplayActive(slot) || _rawFallbackActive[slot]) return false;
+            return Volatile.Read(ref _rawHasFrame[slot]);
+        }
+
         /// <summary>按当前选择与 ROI 状态显示/隐藏原图宿主。可在任意线程调用，UI 工作统一封送。</summary>
         private void ApplyCameraDisplayMode(int slot)
         {
@@ -2054,9 +2327,15 @@ namespace WindowsFormsApplication1
                 var pb = _rawBox[slot];
                 var cd = _cogDisplay[slot];
                 if (pb == null || cd == null) return;
-                bool rawActive = IsRawDisplayActive(slot);
-                pb.Visible = rawActive;
-                if (rawActive)
+                Size displaySize = pb.ClientSize;
+                if (displaySize.Width >= 32 && displaySize.Height >= 32) _rawPreviewSize[slot] = displaySize;
+                // ★第79轮（对照正泰）：CogRecordDisplay 是 ActiveX 宿主，反复 Visible=false/true 后在部分
+                //   现场机器上会出现白底、不重绘、Z 序异常。显示模式切换不再改它的 Visible；
+                //   它只由 display() 按“该相机流程是否启用”统一显隐。
+                bool showRawHost = ShouldShowRawHost(slot);
+                bool wasRawVisible = pb.Visible;
+                pb.Visible = showRawHost;
+                if (showRawHost)
                 {
                     var label = _rawResultLabel[slot];
                     if (label != null)
@@ -2065,19 +2344,259 @@ namespace WindowsFormsApplication1
                         if (!string.IsNullOrEmpty(text)) label.Text = text;
                         label.ForeColor = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
                     }
-                    pb.BringToFront();
+                    // 仅在“从结果切到原图”的那一次调整 Z 序，绝不在每帧 ShowRawFrame 里 BringToFront。
+                    if (!wasRawVisible) pb.BringToFront();
                 }
                 else
                 {
-                    // 只隐藏原图宿主，不调用 cd.BringToFront：保留设计器里 VisionPro 与其他覆盖控件的原始层级。
-                    pb.Visible = false;
-                    cd.Invalidate();
+                    // ROI 临时切回结果：原 CheckedChanged 处理器已经在 cd 上添加/移除交互图形，
+                    // 这里绝不能重新设置 cd.Record，否则可能清掉刚创建的 ROI 手柄。
+                    bool roiActive = slot == _activeRoiEditSlot;
+                    try
+                    {
+                        var roiJob = _jobs != null && _jobs.Myjobs != null && slot < _jobs.Myjobs.Length
+                            ? _jobs.Myjobs[slot] : null;
+                        if (roiJob != null && roiJob.roi) roiActive = true;
+                    }
+                    catch { }
+                    if (roiActive)
+                    {
+                        pb.Visible = false;
+                        cd.Invalidate();
+                        return;
+                    }
+                    bool rawRequested = Volatile.Read(ref _rawDisplayEnabled[slot]);
+                    // 用户仍选择原图、只是首帧未到：保留当前 VisionPro 画面，不做结果恢复。
+                    bool rawWaitingFirstFrame = rawRequested
+                        && !Volatile.Read(ref _rawHasFrame[slot]) && !_rawFallbackActive[slot];
+                    if (rawWaitingFirstFrame) return;
+                    // 本帧原图生成失败后正临时显示 VisionPro 回退图。此时菜单/ROI 状态重入不能把它
+                    // 当成“用户已切回结果”，否则会补取并挂载 record；等下一张原图到达后再盖回即可。
+                    if (rawRequested && _rawFallbackActive[slot]) return;
+                    _rawFallbackActive[slot] = false;
+                    RestoreResultViewAfterRaw(slot, cd);
                 }
             }
             catch (Exception ex)
             {
                 _logger.WriteLog("相机" + (slot + 1) + " 切换显示模式失败: " + ex.Message);
             }
+        }
+
+        /// <summary>当前是否允许把某一版 record 赋给 ActiveX。必须同时排除方案/流程切换与 ROI 交互。
+        /// 连续检测时允许显示“最近一次已生成的 record”，不能因下一帧已开始就全部丢弃，否则会显示饥饿。
+        /// 仅在 UI 线程调用。</summary>
+        private bool CanApplyResultRecordOnUi(int slot, CogToolBlock expectedBlock, int epoch)
+        {
+            if (slot < 0 || slot >= 12 || epoch != CaptureDisplayEpoch(slot)) return false;
+            if (IsRoiInteractionActive(slot)) return false;
+            var jobs = _jobs;
+            var job = jobs != null && jobs.Myjobs != null && slot < jobs.Myjobs.Length ? jobs.Myjobs[slot] : null;
+            if (job == null) return false;
+            if (expectedBlock != null && !object.ReferenceEquals(job.block, expectedBlock)) return false;
+            return true;
+        }
+
+        /// <summary>第81轮：登记当前 block 刚创建的运行 record。先写 record/block，再清脏标记，
+        /// UI 才能依据脏标记判断缓存是否仍对应当前 block 的最近一次 Run。</summary>
+        private void RememberResultRecord(int slot, CogToolBlock block, ICogRecord record)
+        {
+            if (slot < 0 || slot >= 12) return;
+            _lastResultRecord[slot] = record;
+            _lastResultBlock[slot] = block;
+            System.Threading.Interlocked.Increment(ref _resultRecordVersion[slot]);
+            System.Threading.Volatile.Write(ref _resultRecordDirty[slot], 0);
+        }
+
+        /// <summary>第79轮：从原图切回结果时恢复 ActiveX 画面。
+        /// 只有“当前 block 最近一次 Run 的 record 已生成”时才同步复用缓存；原图模式跳过了逐帧
+        /// record 创建时，缓存已过期，必须在后台取得当前 block 的 LastRunRecord，不能回闪旧件。
+        /// 后台取记录必须占 recordBusy，避免与 block.Run 并发；忙则跳过，下一次检测会正常刷新结果。</summary>
+        private void RestoreResultViewAfterRaw(int slot, CogRecordDisplay cd)
+        {
+            var jobs = _jobs;
+            var job = jobs != null && jobs.Myjobs != null && slot < jobs.Myjobs.Length ? jobs.Myjobs[slot] : null;
+            var block = job == null ? null : job.block;
+            int epoch = CaptureDisplayEpoch(slot);
+            bool canReuse = false;
+            try
+            {
+                var last = _lastResultRecord[slot];
+                canReuse = last != null && block != null
+                    && object.ReferenceEquals(_lastResultBlock[slot], block)
+                    && Volatile.Read(ref _resultRecordDirty[slot]) == 0;
+                if (canReuse && CanApplyResultRecordOnUi(slot, block, epoch))
+                {
+                    cd.DrawingEnabled = false;
+                    cd.Record = last;
+                    cd.BackColor = Color.FromArgb(255, 60, 60, 60);
+                    cd.DrawingEnabled = true;
+                    cd.Invalidate();
+                }
+                else if (!canReuse)
+                {
+                    // 不把旧 record 再挂一遍；保留当前画面作为临时背景，等最新 record 补取完成。
+                    cd.Invalidate();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.WriteLog("相机" + (slot + 1) + " 切回结果重挂 record 失败: " + ex.Message);
+                try { cd.Refresh(); } catch { }
+            }
+
+            if (job == null || block == null || canReuse) return;
+            if (System.Threading.Interlocked.CompareExchange(ref _resultRestoreInFlight[slot], 1, 0) != 0) return;
+            // 方案切换会替换 block；后台取记录前捕获本次引用，UI 上屏前再确认它仍是当前 block。
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                bool claimed = false;
+                bool lifecycleEntered = false;
+                try
+                {
+                    // 与 block.Run 同属检测事务：切方案/关闭的 WaitForIdle 必须等待本取记录动作结束，
+                    // 否则 manager1.Shutdown 可能与 CreateLastRunRecord 并发访问旧 COM 对象。
+                    lifecycleEntered = _inspectionLifecycle.TryEnter();
+                    if (!lifecycleEntered) return;
+                    // 切回结果可能恰逢检测占用令牌。有限等待，避免“这次没补取 + 下一帧又被限速丢弃”
+                    // 导致停止后永远停在旧画面；等待期间方案切换/关闭会通过 lifecycle 与 epoch 让本任务退出。
+                    for (int waitMs = 0; waitMs < 2000; waitMs += 20)
+                    {
+                        claimed = System.Threading.Interlocked.CompareExchange(ref job.recordBusy, 1, 0) == 0;
+                        if (claimed) break;
+                        if (_disposingFlag || epoch != CaptureDisplayEpoch(slot)
+                            || !object.ReferenceEquals(job.block, block)) return;
+                        System.Threading.Thread.Sleep(20);
+                    }
+                    if (!claimed || !object.ReferenceEquals(job.block, block) || epoch != CaptureDisplayEpoch(slot)) return;
+                    ICogRecord rec;
+                    // 等待令牌期间，检测可能已经生成了更新的 record；直接复用，避免再创建一版重复记录。
+                    if (Volatile.Read(ref _resultRecordDirty[slot]) == 0
+                        && object.ReferenceEquals(_lastResultBlock[slot], block)
+                        && _lastResultRecord[slot] != null)
+                        rec = _lastResultRecord[slot];
+                    else
+                    {
+                        rec = block.CreateLastRunRecord().SubRecords[0];
+                        if (!object.ReferenceEquals(job.block, block) || epoch != CaptureDisplayEpoch(slot)) return;
+                        RememberResultRecord(slot, block, rec);
+                    }
+                    int recordVersion = Volatile.Read(ref _resultRecordVersion[slot]);
+                    if (IsDisposed || Disposing || _disposingFlag) return;
+                    TryBeginInvoke(() =>
+                    {
+                        try
+                        {
+                            if (IsRawDisplayActive(slot) || _rawBox[slot] == null || _rawBox[slot].Visible) return;
+                            if (!CanApplyResultRecordOnUi(slot, block, epoch)) return;
+                            // 补取期间若已有更新的逐帧 record 生成，本补取结果已过期，不能覆盖新画面。
+                            if (recordVersion != Volatile.Read(ref _resultRecordVersion[slot])) return;
+                            cd.DrawingEnabled = false;
+                            cd.Record = rec;
+                            cd.BackColor = Color.FromArgb(255, 60, 60, 60);
+                            cd.DrawingEnabled = true;
+                            // 仅新流程首次显示时 Fit；同一流程补取记录不重复改变用户已调整的缩放。
+                            if (job.fit == 0)
+                            {
+                                cd.Fit(true);
+                                job.fit = 1;
+                            }
+                            cd.Invalidate();
+                        }
+                        catch (Exception exUi)
+                        {
+                            _logger.WriteLog("相机" + (slot + 1) + " 切回结果补显 record 失败: " + exUi.Message);
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    // 尚未 Run 过的 block 可能没有 LastRunRecord，属正常边界；下一帧检测会刷新。
+                    WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                        "raw-restore-record-" + slot,
+                        m => _logger.WriteLog(m),
+                        "相机" + (slot + 1) + " 切回结果补取 record 失败（下次检测自动恢复）: " + ex.Message,
+                        10000);
+                }
+                finally
+                {
+                    if (claimed) System.Threading.Volatile.Write(ref job.recordBusy, 0);
+                    if (lifecycleEntered) _inspectionLifecycle.Exit();
+                    System.Threading.Volatile.Write(ref _resultRestoreInFlight[slot], 0);
+                }
+            });
+        }
+
+        /// <summary>方案/流程卸载前清除旧显示引用。调用方必须已完成检测与补取事务排空，
+        /// 且随后会替换 block；避免旧方案 record 被再次挂载，也避免字段强引用阻碍 COM 回收。</summary>
+        private void ClearDisplayForSchemeChange()
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                InvalidateDisplayEpoch(i);
+                _lastResultRecord[i] = null;
+                _lastResultBlock[i] = null;
+                System.Threading.Interlocked.Increment(ref _resultRecordVersion[i]);
+                System.Threading.Volatile.Write(ref _resultRecordDirty[i], 0);
+                // 上一轮可能有已投递但尚未执行的显示委托；复位单飞门控，避免新方案首帧被永久挡住。
+                System.Threading.Volatile.Write(ref _renderBusy[i], 0);
+                _rawHasFrame[i] = false;
+                _rawFallbackActive[i] = false;
+                _rawResultText[i] = null;
+                _rawLastEnqueueTick[i] = 0;
+                _rawLastTextTick[i] = 0;
+                _rawSrcRowBuffers[i] = null;
+                _rawDstBuffers[i] = null;
+                var pb = _rawBox[i];
+                if (pb != null && !pb.IsDisposed)
+                {
+                    try
+                    {
+                        var old = pb.Image as Bitmap;
+                        pb.Image = null;
+                        if (old != null) old.Dispose();
+                        pb.Visible = false;
+                    }
+                    catch { }
+                }
+                var label = _rawResultLabel[i];
+                if (label != null && !label.IsDisposed)
+                {
+                    try
+                    {
+                        label.Text = "相机" + (i + 1);
+                        label.ForeColor = Color.Yellow;
+                    }
+                    catch { }
+                }
+                var cd = _cogDisplay != null && i < _cogDisplay.Length ? _cogDisplay[i] : null;
+                if (cd != null && !cd.IsDisposed)
+                {
+                    try { cd.Record = null; } catch { }
+                }
+            }
+        }
+
+        /// <summary>方案/作业初始化后，旧 record 不得在“切回结果”时重新挂到新 block 的画面上。</summary>
+        private void ClearLastResultRecords()
+        {
+            Array.Clear(_lastResultRecord, 0, _lastResultRecord.Length);
+            Array.Clear(_lastResultBlock, 0, _lastResultBlock.Length);
+            for (int i = 0; i < 12; i++)
+            {
+                System.Threading.Interlocked.Increment(ref _resultRecordVersion[i]);
+                System.Threading.Volatile.Write(ref _resultRecordDirty[i], 0);
+            }
+        }
+
+        /// <summary>只使某一路的最近 record 失效（切换该路流程时使用，不影响其他相机）。</summary>
+        private void ClearLastResultRecord(int slot)
+        {
+            if (slot < 0 || slot >= 12) return;
+            _lastResultRecord[slot] = null;
+            _lastResultBlock[slot] = null;
+            System.Threading.Interlocked.Increment(ref _resultRecordVersion[slot]);
+            System.Threading.Volatile.Write(ref _resultRecordDirty[slot], 0);
         }
 
         #endregion

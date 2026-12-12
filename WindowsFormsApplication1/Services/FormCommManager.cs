@@ -73,6 +73,8 @@ namespace WindowsFormsApplication1
         public FormCommManager()
         {
             InitializeComponent();
+            // ClientSizeChanged 会把滚动条占用后的真实客户宽度也算进去，避免按外层 Width 撑宽后多出横向滚动条。
+            pnlHost.ClientSizeChanged += delegate { ResizeEmbeddedNoProto(); };
 
             // ★布局优化：默认按最高嵌窗的实际高度撑窗体，避免右侧出现内部滚动条。
             //   四协议窗体现设计高度：无协议 Form3=620、Modbus/FINS/RTU=645 → 最高 645。
@@ -749,13 +751,11 @@ namespace WindowsFormsApplication1
             f.TopMost = false;               // 禁止子窗体置顶/抢夺焦点
             f.Parent = pnlHost;
 
-            // ★最终布局方案：无协议 Form3 用 Dock=Fill 自动贴合 pnlHost 高度——
-            //   Form3 已 AutoScaleMode=None（坐标1:1）、ClientSize 设计基准640、底部相机表带 Bottom anchor，
-            //   Fill 后高度=面板高度，控件按 Anchor 分布，既不裁切也不留大空白、且无滚动条。
-            //   （历史根因：此前用"自然尺寸+强制 AutoScrollMinSize=500"导致高度被锁死；用 Font 缩放导致坐标放大裁切。）
+            // ★无协议 Form3：宽高充足时随宿主自适应；小于 740×680 最小画布时保留完整尺寸，
+            //   由 pnlHost 显示滚动条。这样既不浪费大屏空间，也不会把路径列/相机表裁掉。
             //   其余三协议窗体(645高、无 Anchor)保持原"自然尺寸 + Panel 滚动"策略。
             bool noProto = f is Form3;
-            f.Dock = noProto ? DockStyle.Fill : DockStyle.None;
+            f.Dock = DockStyle.None;
 
             // 记录窗体自然设计尺寸（仅非 Fill 窗体需要），避免旧实例残留的 AutoScrollMinSize 撑高。
             if (f.AutoScrollMinSize.IsEmpty)
@@ -771,14 +771,18 @@ namespace WindowsFormsApplication1
             pnlHost.SuspendLayout();
             try
             {
-                // Form3：Dock=Fill 贴合面板、无滚动条；高度由面板决定，内部控件按 Anchor 分布。
-                // 其余协议：自然尺寸 + Panel 滚动兜底。
-                pnlHost.AutoScroll = !noProto;
+                // Form3：大窗口 Dock=Fill 自适应；小于最小画布时保留 740×680 并由 pnlHost 出滚动条，
+                // 不再把路径框/相机表硬压出可视区。其余协议：自然尺寸 + Panel 滚动兜底。
+                pnlHost.AutoScroll = true;
+                if (!noProto) pnlHost.AutoScrollMinSize = Size.Empty;
                 f.Location = new Point(0, 0);
                 if (noProto)
                 {
-                    f.Size = pnlHost.ClientSize;
-                    f.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+                    f.Dock = DockStyle.None;
+                    f.Size = new Size(Math.Max(NoProtoEmbeddedMinWidth, pnlHost.ClientSize.Width),
+                                      Math.Max(NoProtoEmbeddedMinHeight, pnlHost.ClientSize.Height));
+                    f.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                    pnlHost.AutoScrollMinSize = f.Size;
                 }
                 else
                 {
@@ -818,6 +822,20 @@ namespace WindowsFormsApplication1
             lblHint.Visible = true;
         }
 
+        /// <summary>Form3 嵌入画布的最小可操作尺寸；小于它时由 pnlHost 滚动，而不是裁切控件。</summary>
+        private const int NoProtoEmbeddedMinWidth = 740;
+        private const int NoProtoEmbeddedMinHeight = 680;
+
+        private void ResizeEmbeddedNoProto()
+        {
+            var f = _currentHost as Form3;
+            if (f == null || f.IsDisposed || f.Parent != pnlHost) return;
+            Size size = new Size(Math.Max(NoProtoEmbeddedMinWidth, pnlHost.ClientSize.Width),
+                                 Math.Max(NoProtoEmbeddedMinHeight, pnlHost.ClientSize.Height));
+            if (f.Size != size) f.Size = size;
+            pnlHost.AutoScrollMinSize = size;
+        }
+
         /// <summary>把当前嵌入到右侧的窗体隐藏并移出面板，切换节点时不弹成独立窗口。</summary>
         private void RestoreFromHost()
         {
@@ -832,6 +850,9 @@ namespace WindowsFormsApplication1
             catch { }
             _currentHost = null;
             _currentIsEditor = false;
+            // 离开 Form3 时清除其最小画布，避免其他协议窗口沿用 740×680 的滚动范围。
+            if (!(pnlHost.Controls.Count > 0 && pnlHost.Controls[0] is Form3))
+                pnlHost.AutoScrollMinSize = Size.Empty;
         }
 
         // ===================== 嵌入窗体滚轮统一收口 =====================

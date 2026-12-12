@@ -147,6 +147,92 @@ namespace WindowsFormsApplication1
             // 统一入口：主窗首次 Show 触发 Load → InitializeForm；额外整窗（连接 2~4）由管理器 EnsureWindowHandle
             // 在创建句柄后显式触发。二者共用同一实现且只执行一次（_initialized 门闩），隐藏窗预启动后再 Show 不会重复建链。
             InitializeForm();
+            ApplySchemeEditorLayout();
+            // Load 在句柄重建/再次加载时可能重复触发；先解绑再挂，避免同一尺寸变化执行多次布局。
+            Resize -= SchemeEditorResizeHandler;
+            Resize += SchemeEditorResizeHandler;
+        }
+
+        private void SchemeEditorResizeHandler(object sender, EventArgs e)
+        {
+            ApplySchemeEditorLayout();
+        }
+
+        /// <summary>第77轮：统一整理“匹配字符串 / 方案路径”与相机触发表。
+        /// 字符串列固定宽度，路径列占用剩余宽度并留右边距；宽屏下不再把两列整体甩到最右侧。
+        /// 坐标全部由客户区宽度推导，避免 Designer 绝对坐标 + Right 锚点造成窗口越宽、空白越大。</summary>
+        private void ApplySchemeEditorLayout()
+        {
+            try
+            {
+                // 两列编辑区最小需要约 700px 客户宽度；允许继续缩小时字符串列与路径列会重叠。
+                // 高度需保证 4 行相机字符表和底部按钮区不被裁切。
+                if (MinimumSize.Width < 740 || MinimumSize.Height < 680)
+                    MinimumSize = new System.Drawing.Size(740, 680);
+                int right = ClientSize.Width - 18;
+                int stringX = 430;
+                int stringW = 120;
+                int pathLabelX = 600;
+                int pathX = 600;
+                int pathW = Math.Max(100, right - pathX);
+                int rowY = 250;
+                int rowStep = 25;
+
+                label15.Location = new System.Drawing.Point(stringX, 240);
+                label14.Location = new System.Drawing.Point(pathLabelX, 240);
+
+                var strings = new TextBox[] { textBox18, textBox19, textBox21, textBox20, textBox23, textBox22, textBox25, textBox24 };
+                var paths = new TextBox[] { textBox10, textBox11, textBox12, textBox13, textBox14, textBox15, textBox16, textBox17 };
+                for (int i = 0; i < 8; i++)
+                {
+                    strings[i].Anchor = AnchorStyles.Top | AnchorStyles.Left;
+                    strings[i].Location = new System.Drawing.Point(stringX, rowY + i * rowStep);
+                    strings[i].Size = new System.Drawing.Size(stringW, 21);
+
+                    paths[i].Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+                    paths[i].Location = new System.Drawing.Point(pathX, rowY + i * rowStep);
+                    paths[i].Size = new System.Drawing.Size(pathW, 21);
+                }
+
+                // 相机字符表铺满两列编辑区下方的可用宽度；三列等宽，标签和输入框按列内坐标排列。
+                int groupTop = 470;
+                groupBox3.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+                groupBox3.Location = new System.Drawing.Point(12, groupTop);
+                groupBox3.Size = new System.Drawing.Size(Math.Max(300, ClientSize.Width - 24), Math.Max(145, ClientSize.Height - groupTop - 18));
+                int tableWidth = groupBox3.ClientSize.Width - 30;
+                int columnWidth = Math.Max(150, tableWidth / 3);
+                var photoBoxesByRow = new TextBox[,]
+                {
+                    { textBoxP1, textBoxP5, textBoxP9 },
+                    { textBoxP2, textBoxP6, textBoxP10 },
+                    { textBoxP3, textBoxP7, textBoxP11 },
+                    { textBoxP4, textBoxP8, textBoxP12 }
+                };
+                var photoLabelsByRow = new Label[,]
+                {
+                    { labelP1, labelP5, labelP9 },
+                    { labelP2, labelP6, labelP10 },
+                    { labelP3, labelP7, labelP11 },
+                    { labelP4, labelP8, labelP12 }
+                };
+                for (int row = 0; row < 4; row++)
+                {
+                    // 27px 行距：第 4 行输入框底部约 y=122，默认 145px 高的 GroupBox 客户区也能完整容纳；
+                    // 原 32px 行距会到 y=137，最后一行被分组框底边裁掉。
+                    const int cameraTableRowStep = 27;
+                    for (int col = 0; col < 3; col++)
+                    {
+                        int baseX = 15 + col * columnWidth;
+                        photoLabelsByRow[row, col].Location = new System.Drawing.Point(baseX, 23 + row * cameraTableRowStep);
+                        photoBoxesByRow[row, col].Location = new System.Drawing.Point(baseX + 70, 20 + row * cameraTableRowStep);
+                        photoBoxesByRow[row, col].Size = new System.Drawing.Size(Math.Max(70, Math.Min(150, columnWidth - 85)), 21);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MsgErroeLog.WriteLog("无协议界面布局调整失败: " + ex.Message);
+            }
         }
 
         /// <summary>整窗初始化：读本窗配置文件（连接1=test.ini / 连接N=test_noprotoN.ini）填充界面控件，

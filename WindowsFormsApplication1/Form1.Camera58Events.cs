@@ -1874,6 +1874,36 @@ namespace WindowsFormsApplication1
                     _logger.WriteLog("切换流程：等待检测事务结束超时（相机" + (slot + 1) + "），已取消切换");
                     return false;
                 }
+                // 旧 block 的 record/原图不得在换流程后继续保留或被“切回结果”重新挂载。
+                ClearLastResultRecord(slot);
+                InvalidateDisplayEpoch(slot);
+                // 旧流程的已投递显示委托随即失效；复位单飞，避免新流程首帧被旧委托/忙等挡住。
+                Volatile.Write(ref _renderBusy[slot], 0);
+                _rawHasFrame[slot] = false;
+                _rawFallbackActive[slot] = false;
+                _rawResultText[slot] = null;
+                if (_rawResultLabel[slot] != null && !_rawResultLabel[slot].IsDisposed)
+                {
+                    _rawResultLabel[slot].Text = "相机" + (slot + 1);
+                    _rawResultLabel[slot].ForeColor = Color.Yellow;
+                }
+                var oldRaw = _rawBox[slot];
+                if (oldRaw != null && !oldRaw.IsDisposed)
+                {
+                    var oldImage = oldRaw.Image as Bitmap;
+                    oldRaw.Image = null;
+                    if (oldImage != null) oldImage.Dispose();
+                    // 旧图已移除：不能留着空 PictureBox 盖住 VisionPro；新流程首帧到达后会重新显示。
+                    oldRaw.Visible = false;
+                }
+                // ActiveX 中也不能继续留着旧流程的结果；fit 归零让新流程首帧重新完整适配。
+                _jobs.Myjobs[slot].fit = 0;
+                if (_cogDisplay != null && slot < _cogDisplay.Length && _cogDisplay[slot] != null
+                    && !_cogDisplay[slot].IsDisposed)
+                {
+                    try { _cogDisplay[slot].Record = null; } catch { }
+                    _cogDisplay[slot].Invalidate();
+                }
                 _jobs.Myjobs[slot].block = newBlock;
                 return true;
             }

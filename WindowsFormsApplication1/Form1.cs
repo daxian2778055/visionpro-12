@@ -234,6 +234,9 @@ namespace WindowsFormsApplication1
         //   配置键：[Display] RawCamera1..12=0/1；旧键 RawImageMode 仅作为这些键缺失时的初始默认值。
         //   实际是否走原图还要看 IsRawDisplayActive（ROI 编辑期间临时回到 VisionPro 显示）。
         private readonly PictureBox[] _rawBox = new PictureBox[12];
+        // ch:第80轮：每个相机单元格内的唯一图像视口，承载 CogRecordDisplay 与原图 PictureBox。
+        //   外层 TableLayoutPanel 只管理这个 Panel，避免同格多个控件被 TLP 实际重排到按钮列。
+        private readonly Panel[] _rawViewport = new Panel[12];
         // ★ 交互优先（2026-09-19）：检测到鼠标/键盘活动时临时放宽渲染限速，
         //   操作员看屏时画面跟手；无人交互时按 RenderMinIntervalMs 正常节流省 CPU。
         //   初值回拨 1 秒，避免启动瞬间被误判为"正在交互"。
@@ -627,6 +630,8 @@ namespace WindowsFormsApplication1
                     // ★复审修复：作业初始化同样会清掉 roi，相机1 的 ROI 菜单临时屏蔽槽位必须一起复位，
                     //   否则 RawCamera1=1 会被残留的 _activeRoiEditSlot=0 永久挡住。
                     if (_activeRoiEditSlot != -1) SetRoiMenuEditSlot(-1);
+                    // 方案/作业初始化后，旧 record 不得在“切回结果”时重新挂到新 block 的画面上。
+                    ClearLastResultRecords();
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].biaotou = "";
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].ng1 = 0;
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].IOyanshi = 0;
@@ -4713,16 +4718,31 @@ namespace WindowsFormsApplication1
         /// </summary>
         private void ReleaseAllMyjobVisionObjects()
         {
-            if (_jobs.Myjobs == null) return;
-            for (int i = 0; i < _jobs.Myjobs.Length; i++)
+            // 即使作业数组尚未初始化，也要复位可能已创建的显示宿主和缓存；不能提前 return 留下旧画面。
+            // 调用方已完成检测/补取排空；先断开 UI 对旧 record 与旧原图的引用，再释放 block。
+            // 必须同步等待 UI 执行：异步 BeginInvoke 可能排在 GC/block=null 之后，旧 record 仍被 ActiveX 持有。
+            try
             {
-                var j = _jobs.Myjobs[i];
-                if (j == null) continue;
-                try { j.newrecod = null; } catch { }
-                try { j.block = null; } catch { }
-                try { j.job = null; } catch { }
-                try { j.calib = null; } catch { }
-                try { j.Cogbmp = null; } catch { }
+                if (IsHandleCreated && !IsDisposed && InvokeRequired)
+                    Invoke(new Action(ClearDisplayForSchemeChange));
+                else
+                    ClearDisplayForSchemeChange();
+            }
+            catch { }
+            if (_jobs.Myjobs != null)
+            {
+                for (int i = 0; i < _jobs.Myjobs.Length; i++)
+                {
+                    var j = _jobs.Myjobs[i];
+                    if (j == null) continue;
+                    try { j.newrecod = null; } catch { }
+                    try { j.block = null; } catch { }
+                    try { j.job = null; } catch { }
+                    try { j.calib = null; } catch { }
+                    try { j.Cogbmp = null; } catch { }
+                    // 新方案首帧必须重新 Fit，不能继承旧方案的缩放/平移状态。
+                    j.fit = 0;
+                }
             }
             // ★第26轮#7：切换方案路径把 12 路的 OwnedIndependent 全赋给同一个 myIndependentJob
             //   （只有启动路径才每路一个字段）——myIndependentJob2..12 因此一直钉住上一方案
@@ -5911,6 +5931,9 @@ namespace WindowsFormsApplication1
                             }
                             // getrecord 的生命周期保护覆盖输入、运行和结果快照。
                             bool runOk = false;
+                            // ★第78轮：原图在 block.Run() 前已投递时为 true；检测后只更新结果文字，
+                            //   不再等检测结束后第二次缩放/转换，避免“第一张图要等整套工具跑完”。
+                            bool rawPreviewHandledBeforeRun = false;
                             if (!inputOk)
                             {
                                 // ★ 输入准备失败：终止本帧，不跑检测，后续统一按失败输出（Reject/NG），
@@ -5919,8 +5942,18 @@ namespace WindowsFormsApplication1
                             }
                             else
                             {
+                                if (camIdx >= 0 && camIdx < 12 && IsRawDisplayActive(camIdx))
+                                {
+                                    // 在线帧直接读仍然存活的 bmp；手动回图的 myjob.img 已在赋给 block 后释放，
+                                    // 由 TryQueueRawPreviewBeforeRun 从新写入的 block.Input 转换。
+                                    Bitmap preRunSource = myjob.trriger != 1 ? bmp[camIdx] : null;
+                                    rawPreviewHandledBeforeRun = TryQueueRawPreviewBeforeRun(camIdx, preRunSource, myjob.block);
+                                }
                                 try
                                 {
+                                    // 新一次检测开始即作废“最近 record 缓存”，切回结果时不得复用旧件。
+                                    if (camIdx >= 0 && camIdx < 12)
+                                        System.Threading.Volatile.Write(ref _resultRecordDirty[camIdx], 1);
                                     myjob.block.Run();
                                     runOk = myjob.block.RunStatus.Result != CogToolResultConstants.Error;
                                     // ★借鉴正泰版：脚本持续报错时每帧都写日志会刷屏（12路×30fps 可达数百行/秒）。
@@ -6358,6 +6391,16 @@ namespace WindowsFormsApplication1
                             }
                             if (myjob.xuanran && !myjob.roi)
                             {
+                                int slotRender = int.Parse(myjob.path_number) - 1;
+                                // ★第78轮：检测前已处理原图的帧，检测后只刷新结果文字（限流 5fps），
+                                //   不再进入 _renderBusy/CreateLastRunRecord/二次取图。
+                                if (rawPreviewHandledBeforeRun && IsRawDisplayActive(slotRender)
+                                    && slotRender >= 0 && slotRender < 12)
+                                {
+                                    UpdateRawResultText(slotRender, tempout1, tempout3, myjob.runtime, false);
+                                }
+                                else
+                                {
                                 // ★ 渲染节流（性能优先）：每相机至多 1 个渲染请求在飞。
                                 //   UI 尚未消化完上一帧渲染时本帧直接丢弃（允许漏显示中间帧），
                                 //   避免高频下渲染委托在 UI 消息队列无限积压、拖垮界面线程与 CPU。
@@ -6366,23 +6409,40 @@ namespace WindowsFormsApplication1
                                 //   封顶之内**怎么分**由 RenderBudget 裁决（第54轮按需求解分摊、
                                 //   第56轮阈值保护带 + 权重主动降幅）：每路有自己的到期时隙，
                                 //   不再需要早期那版"被拒 40 次放行一次"的饥饿逃生阀（已随第54轮删除）。
-                                int slotRender = int.Parse(myjob.path_number) - 1;
                                 if (slotRender >= 0 && slotRender < 12
                                     && Interlocked.CompareExchange(ref _renderBusy[slotRender], 1, 0) == 0)
                                 {
-                                    bool renderClaimed = TryClaimRenderBudget(slotRender);
-                                    // ★第56轮 P5：本路已停（yun==0）时，被限速挡掉的那一帧补显示一次
-                                    //   （每路每次停止只一次，运行态顺手复位额度）。可救的只有"已经跑完
-                                    //   检测、像素还在手上"的这一帧；接收前就被丢的帧（队列溢出、停止排空）
-                                    //   没有像素可画，救不回来——所以这不是"保证显示最后一帧"。
-                                    bool tailShown = _renderBudget.TryClaimTailFrame(slotRender,
-                                        Environment.TickCount, myjob.yun != 0, !renderClaimed);
+                                    bool rawDisplay = IsRawDisplayActive(slotRender);
+                                    int displayEpoch = CaptureDisplayEpoch(slotRender);
+                                    bool renderClaimed;
+                                    bool tailShown = false;
+                                    if (rawDisplay)
+                                    {
+                                        // 原图只生成小 Bitmap，不走 VisionPro 光栅化预算；每路独立 10fps，首帧立即放行。
+                                        // ★第78轮：检测前已尝试但失败的帧必须允许检测后兜底，不能被同一节拍二次挡掉。
+                                        int rawNow = Environment.TickCount;
+                                        renderClaimed = !rawPreviewHandledBeforeRun
+                                            || _rawLastEnqueueTick[slotRender] == 0
+                                            || unchecked(rawNow - _rawLastEnqueueTick[slotRender]) >= RawDisplayIntervalMs;
+                                        if (renderClaimed) _rawLastEnqueueTick[slotRender] = rawNow;
+                                    }
+                                    else
+                                    {
+                                        renderClaimed = TryClaimRenderBudget(slotRender);
+                                        // ★第56轮 P5：本路已停（yun==0）时，被限速挡掉的那一帧补显示一次
+                                        //   （每路每次停止只一次，运行态顺手复位额度）。可救的只有"已经跑完
+                                        //   检测、像素还在手上"的这一帧；接收前就被丢的帧（队列溢出、停止排空）
+                                        //   没有像素可画，救不回来——所以这不是"保证显示最后一帧"。
+                                        tailShown = _renderBudget.TryClaimTailFrame(slotRender,
+                                            Environment.TickCount, myjob.yun != 0, !renderClaimed);
+                                    }
                                     if (!renderClaimed && !tailShown)
                                     {
                                         Volatile.Write(ref _renderBusy[slotRender], 0);
                                     }
-                                    else if (IsRawDisplayActive(slotRender))
+                                    else if (rawDisplay)
                                     {
+                                        int rawEpoch = displayEpoch;
                                         // ★第74轮：文字与本次获准上屏的帧使用同一组检测结果，避免“新文字配旧图”。
                                         SetRawResultSnapshot(slotRender, tempout1, tempout3, myjob.runtime);
                                         // ★ 原图快速路径：UI 只换 PictureBox 的 Image，跳过 record 深拷贝与 overlay 光栅化。
@@ -6393,7 +6453,7 @@ namespace WindowsFormsApplication1
                                             if (camIdx >= 0 && camIdx < 12 && bmp[camIdx] != null)
                                             {
                                                 Bitmap src = bmp[camIdx];
-                                                rawCopy = src.Clone(new Rectangle(0, 0, src.Width, src.Height), src.PixelFormat);
+                                                rawCopy = BuildRawPreviewBitmap(slotRender, src);
                                             }
                                         }
                                         catch (Exception exRaw)
@@ -6401,14 +6461,70 @@ namespace WindowsFormsApplication1
                                             _logger.WriteLog("相机" + (slotRender + 1) + " 原图拷贝失败: " + exRaw.Message);
                                             rawCopy = null;
                                         }
-                                        if (rawCopy == null)
+                                        if (rawCopy == null && inputOk)
                                         {
-                                            Volatile.Write(ref _renderBusy[slotRender], 0);
+                                            // 与正泰慢速兜底一致：回调 Bitmap 不可用时，从本帧 block.Inputs["Input"]
+                                            // 取实际送进 VisionPro 的 ICogImage，转 Bitmap 后再生成小预览。
+                                            // ★输入准备失败时禁止读取 Input：那里保留的是上一件旧图，不能冒充本帧。
+                                            try
+                                            {
+                                                ICogImage inputImage = null;
+                                                // 本方法已持有该路 recordBusy，且 block.Run 已结束，可只读 Inputs。
+                                                if (myjob.block.Inputs.Contains("Input"))
+                                                    inputImage = myjob.block.Inputs["Input"].Value as ICogImage;
+                                                if (inputImage != null)
+                                                {
+                                                    using (Bitmap inputBitmap = inputImage.ToBitmap())
+                                                        rawCopy = BuildRawPreviewBitmap(slotRender, inputBitmap);
+                                                }
+                                            }
+                                            catch (Exception exInputBmp)
+                                            {
+                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                                    "raw-input-bitmap-" + slotRender,
+                                                    m => _logger.WriteLog(m),
+                                                    "相机" + (slotRender + 1) + " 从检测输入图生成原图预览失败: " + exInputBmp.Message, 10000);
+                                            }
                                         }
-                                        else if (!TryBeginInvoke(() => ShowRawFrame(slotRender, rawCopy)))
+                                        if (rawCopy != null)
                                         {
-                                            rawCopy.Dispose();
+                                            if (!TryBeginInvoke(() => ShowRawFrame(slotRender, rawCopy, rawEpoch)))
+                                            {
+                                                rawCopy.Dispose();
+                                                Volatile.Write(ref _renderBusy[slotRender], 0);
+                                            }
+                                        }
+                                        else if (inputOk)
+                                        {
+                                            //   自动回退到本帧 VisionPro record，不能让原图模式表现为“触发了却没有图像”。
+                                            bool fallbackQueued = false;
+                                            try
+                                            {
+                                                ICogRecord fallbackRec = myjob.block.CreateLastRunRecord().SubRecords[0];
+                                                RememberResultRecord(slotRender, myjob.block, fallbackRec);
+                                                fallbackQueued = TryBeginInvoke(() => RenderCameraFrame(slotRender, fallbackRec, myjob, camIdx, true, rawEpoch, myjob.block));
+                                            }
+                                            catch (Exception exFallback)
+                                            {
+                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                                    "raw-fallback-record-" + slotRender,
+                                                    m => _logger.WriteLog(m),
+                                                    "相机" + (slotRender + 1) + " 原图无可用 Bitmap，且回退 record 失败: " + exFallback.Message, 10000);
+                                            }
+                                            if (!fallbackQueued)
+                                            {
+                                                Volatile.Write(ref _renderBusy[slotRender], 0);
+                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                                    "raw-no-bitmap-" + slotRender,
+                                                    m => _logger.WriteLog(m),
+                                                    "相机" + (slotRender + 1) + " 原图/回退显示均未投递（camIdx=" + camIdx + "）", 10000);
+                                            }
+                                        }
+                                        else
+                                        {
+                                            // 取图/输入失败：没有本帧图像，保留上一帧画面，但结果文字必须更新为本帧 NG/失败。
                                             Volatile.Write(ref _renderBusy[slotRender], 0);
+                                            UpdateRawResultText(slotRender, tempout1, tempout3, myjob.runtime, false);
                                         }
                                     }
                                     else
@@ -6417,7 +6533,8 @@ namespace WindowsFormsApplication1
                                         {
                                             // ★ 仅在真正需要渲染本帧时才生成运行记录（原代码无论渲染开关、无论本帧是否被节流丢弃，每帧都执行 CreateLastRunRecord）
                                             ICogRecord rec = myjob.block.CreateLastRunRecord().SubRecords[0];
-                                            if (!TryBeginInvoke(() => RenderCameraFrame(slotRender, rec, myjob, camIdx)))
+                                            RememberResultRecord(slotRender, myjob.block, rec);
+                                            if (!TryBeginInvoke(() => RenderCameraFrame(slotRender, rec, myjob, camIdx, false, displayEpoch, myjob.block)))
                                                 Volatile.Write(ref _renderBusy[slotRender], 0);
                                         }
                                         catch (Exception exRender)
@@ -6429,6 +6546,7 @@ namespace WindowsFormsApplication1
                                             _logger.WriteLog("相机" + (slotRender + 1) + " 渲染记录创建/投递失败: " + exRender.Message);
                                         }
                                     }
+                                }
                                 }
                             }
                             if ((myjob.cuntu || cuntu == 1) && _jobs.yunxing)
@@ -6995,7 +7113,8 @@ namespace WindowsFormsApplication1
         /// UI 线程执行单相机渲染（原 getrecord 内联的渲染块提取）。
         /// 由 _renderBusy 门控保证每相机同时至多 1 个渲染请求；无论成败 finally 都会释放标志。
         /// </summary>
-        private void RenderCameraFrame(int slot, ICogRecord temprecord, Myjob myjob, int camIdx)
+        private void RenderCameraFrame(int slot, ICogRecord temprecord, Myjob myjob, int camIdx, bool allowRawFallback = false,
+            int displayEpoch = 0, CogToolBlock expectedBlock = null)
         {
             // ★第56轮 P0：量**一次真渲染**的耗时（record 光栅化路径）。与 ShowRawFrame 的原图路径
             //   分开计量——两者差一个量级，混在一起就回答不了"降一次显示到底省下多少 CPU"。
@@ -7005,8 +7124,21 @@ namespace WindowsFormsApplication1
                 // ★借鉴正泰版：最小化时无人看画，跳过 record 置位/光栅化，这次上屏成本直接归零。
                 //   放在 try 内——finally 照常复位 _renderBusy 与成本计量；连续模式下恢复后下一帧立即刷新。
                 if (WindowState == FormWindowState.Minimized) return;
+                if (displayEpoch != CaptureDisplayEpoch(slot)) return;
+                if (expectedBlock != null && (myjob == null || !object.ReferenceEquals(myjob.block, expectedBlock))) return;
+                // ROI 手柄挂在同一个 ActiveX 上：任何迟到的普通/回退 record 都不得重设 Record 将其清掉。
+                if (IsRoiInteractionActive(slot)) return;
                 // ★第74轮：防止“投递时是 record、上屏前已切到原图”的迟到帧重新盖住 PictureBox。
-                if (IsRawDisplayActive(slot)) return;
+                // ★第77轮：allowRawFallback=true 是原图模式无 Bitmap 时的显式回退，允许临时显示 VisionPro。
+                if (IsRawDisplayActive(slot) && !allowRawFallback) return;
+                if (allowRawFallback)
+                {
+                    // 原图无法生成时只揭开 PictureBox 覆盖层；Cog 控件始终保持可见，避免 ActiveX 显隐重建。
+                    _rawFallbackActive[slot] = true;
+                    var rawPb = _rawBox[slot];
+                    if (rawPb != null) rawPb.Visible = false;
+                    _cogDisplay[slot].Refresh();
+                }
                 Cognex.VisionPro.CogRecordDisplay _cd = _cogDisplay[slot];
                 var _mj = _jobs.Myjobs[slot];
                 try
@@ -7056,7 +7188,9 @@ namespace WindowsFormsApplication1
             }
             finally
             {
-                Volatile.Write(ref _renderBusy[slot], 0);
+                // 方案/流程切换会使旧委托失效并复位单飞锁；旧委托不得误清属于新 epoch 的占用。
+                if (displayEpoch == CaptureDisplayEpoch(slot))
+                    Volatile.Write(ref _renderBusy[slot], 0);
                 _recordRenderCost.Record(System.Diagnostics.Stopwatch.GetTimestamp() - renderT0,
                     System.Environment.TickCount);
             }
@@ -7117,7 +7251,7 @@ namespace WindowsFormsApplication1
         /// 控件首帧惰性创建，与对应 CogRecordDisplay 同父容器同位置同锚定，盖在其上。
         /// 单飞标志在 finally 释放；未成功交给控件的位图由本方法负责 Dispose。
         /// </summary>
-        private void ShowRawFrame(int slot, Bitmap frame)
+        private void ShowRawFrame(int slot, Bitmap frame, int epoch = 0)
         {
             bool assigned = false;
             // ★第56轮 P0：与 record 路径分开的实测——原图只是换 PictureBox.Image，
@@ -7133,6 +7267,12 @@ namespace WindowsFormsApplication1
                     return;
                 }
                 PictureBox pb = _rawBox[slot];
+                if (epoch != CaptureDisplayEpoch(slot))
+                {
+                    // 方案/流程已切换：旧帧不得在清理后重新显示。
+                    frame.Dispose();
+                    return;
+                }
                 if (pb == null)
                 {
                     EnsureRawHost(slot);
@@ -7144,7 +7284,14 @@ namespace WindowsFormsApplication1
                     frame.Dispose();
                     return;
                 }
+                if (!pb.Visible)
+                {
+                    // 只在“从结果/回退状态重新盖上”时调整一次层级；连续帧绝不重复 BringToFront。
+                    pb.BringToFront();
+                }
                 pb.Visible = true;
+                // ★第79轮：不再隐藏/显示 CogRecordDisplay，也不每帧 BringToFront/Invalidate，避免无谓重绘与 Z 序抖动。
+                _rawFallbackActive[slot] = false;
                 var label = _rawResultLabel[slot];
                 if (label != null)
                 {
@@ -7155,6 +7302,16 @@ namespace WindowsFormsApplication1
                 var old = pb.Image as Bitmap;
                 pb.Image = frame;
                 assigned = true;
+                Volatile.Write(ref _rawHasFrame[slot], true);
+                if (!_rawFirstFrameLogged[slot])
+                {
+                    _rawFirstFrameLogged[slot] = true;
+                    _logger.WriteLog("相机" + (slot + 1) + " 原图首帧已上屏：" + frame.Width + "x" + frame.Height
+                        + " " + frame.PixelFormat + "，控件=" + pb.Width + "x" + pb.Height
+                        + "，Visible=" + pb.Visible + "，父容器=" + (pb.Parent == null ? "无" : pb.Parent.GetType().Name)
+                        + "，PB屏幕矩形=" + pb.RectangleToScreen(pb.ClientRectangle)
+                        + "，VP屏幕矩形=" + (_cogDisplay[slot] == null ? "无" : _cogDisplay[slot].RectangleToScreen(_cogDisplay[slot].ClientRectangle).ToString()));
+                }
                 if (old != null) old.Dispose();
             }
             catch (Exception ex)
@@ -7164,7 +7321,9 @@ namespace WindowsFormsApplication1
             }
             finally
             {
-                Volatile.Write(ref _renderBusy[slot], 0);
+                // 与 record 路径同口径：只释放本显示版本的单飞占用，避免旧帧委托清掉新帧锁。
+                if (epoch == CaptureDisplayEpoch(slot))
+                    Volatile.Write(ref _renderBusy[slot], 0);
                 _rawRenderCost.Record(System.Diagnostics.Stopwatch.GetTimestamp() - renderT0,
                     System.Environment.TickCount);
             }
