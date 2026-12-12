@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "C89DED689DF92EAE3297CA89C40A7EB43DE664F759547D4FCC04C3EC1115E9C5"
+        "sha256":  "EB149F27361C792916E5371860C0350C60E398AB90956154C9F9190164F52102"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -117,7 +117,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "1135A19F3009E838F3E8C162DD40E369DC108E6BE36417C92CBC124716775AD6"
+        "sha256":  "B3170EA50EFE0462745E10CBBB2373DE84F3546C437EB57A6AD0D8C519ECAF7D"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
@@ -153,15 +153,15 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form3.cs",
-        "sha256":  "C6F3B05C227E9B00D9F22534FA966260FF854E246EFDDE577AE141B7DDF7024C"
+        "sha256":  "F6FCC1BFA78DB3C1B74040C1AAC504017B9F7C139CB574C2D8461731513E83B5"
     },
     {
         "path":  "WindowsFormsApplication1/Form3.Designer.cs",
-        "sha256":  "15DB308F690AFC3F6B578D16432C1021E546E6A5B7FB0A21AC00DE3DBDAFA8FD"
+        "sha256":  "850B0A1F4613F24A980F7B4E2AC1BFC202E8596EC0249A8EB02D0588D8EC8B62"
     },
     {
         "path":  "WindowsFormsApplication1/Form3.Theme.cs",
-        "sha256":  "05963F2828B7B8BB622E62C503CD7B0C5B880C55F83B3E525D3314DFC6616362"
+        "sha256":  "63856002A584AE620F08F8E57A70E4F29DF3AF7FD869BF444A56E903047CE6D3"
     },
     {
         "path":  "WindowsFormsApplication1/Form4.cs",
@@ -509,7 +509,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/JobService.cs",
-        "sha256":  "B0A790A72ABDFD22A2AFCCCCC2E812E01E32AEF54804B0807EC8418FAC8DF703"
+        "sha256":  "D55995A1BB62B4EF436FE76E4CB9F547BA51FC873AED58625279D359D84766A0"
     },
     {
         "path":  "WindowsFormsApplication1/Services/LoggingService.cs",
