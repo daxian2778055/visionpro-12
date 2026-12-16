@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "588B9F49BC9F9C11573E7A64EB6ED5E413D0E1259CB00C528E3476C9B6873F9B"
+        "sha256":  "899D9FD91F7967DBF4192013D0A1378C9628AD3CE29B6E194678A906BF23617D"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -117,11 +117,11 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "E48B2EAC0A7091FC1DCDD710E165324DA5B056183E626FB0E12964C074FD7134"
+        "sha256":  "C281C65AB5C10FB5FC82C11D84675EE5276E3B431DE5CB849390D127DCAD4A1B"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
-        "sha256":  "82C6CAB88D9855CB358DC622F1E3685443B428C7060B4E492EB704CB8768A4F9"
+        "sha256":  "86BA42E4142EAEE2E4C861DA857A09917F0C086D78F63B4EFDE77D138009E507"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
@@ -285,7 +285,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Program.cs",
-        "sha256":  "09ABD3BE730F7D329CE150041248D6959139BBEFCB14CDBAFCE2A184BC585A3A"
+        "sha256":  "CD14BE10838C44F4D585E053BEE9FA5FC95C1FF27292054EAA76960E98375644"
     },
     {
         "path":  "WindowsFormsApplication1/QRCodeUtil.cs",
@@ -329,7 +329,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/WindowsFormsApplication1.csproj",
-        "sha256":  "AC332E0F5FE82E631EA0FB44B7A6DC3957F4149D5D0DA7F33658326D37E2E6FC"
+        "sha256":  "659B4582487D117B34E27FE3FAE90CE7DDD8FE24AF92D9AB3D31F5C9EE703C9A"
     },
     {
         "path":  "WindowsFormsApplication1/Configuration/AppConfiguration.cs",
