@@ -770,168 +770,22 @@ namespace WindowsFormsApplication1
                     info10ok1 = new DirectoryInfo(_jobs.myjob10.pathhead_ok);
                     info11ok1 = new DirectoryInfo(_jobs.myjob11.pathhead_ok);
                     info12ok1 = new DirectoryInfo(_jobs.myjob12.pathhead_ok);
-                    // ★ F13: 用 culture-invariant 的 yyyyMMdd 格式替代默认 ToString+Split，
-                    //        避免区域设置（如英文系统 M/d/yyyy）导致日期数字拼接顺序不同、误删当日文件夹
-                    int bb1 = int.Parse(info1ng.CreationTime.ToString("yyyyMMdd"));
-                    int bbnow = int.Parse(DateTime.Now.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb1 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob1.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob1.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob1.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
+                    // ★第82轮：删除原 8 路"按目录 CreationTime 判断是否清理当日 NG 目录"的启动逻辑。
+                    //   该目录名就是今天(yyyyMMdd)，若目录是从备份复制或时钟异常时创建，CreationTime
+                    //   与今天不一致就会把当日 NG 图全部删除；历史图片保留统一由 CleanupOldDayFolders
+                    //   按目录名日期 + keepDays 清理，启动期不再做任何 NG 文件删除。
                     info2ok = new DirectoryInfo(_jobs.myjob2.pathhead_ok + day1 + "\\");
                     info2ng = new DirectoryInfo(_jobs.myjob2.pathhead_ng + day1 + "\\");
-                    int bb2 = int.Parse(info2ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb2 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob2.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob2.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob2.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     info3ok = new DirectoryInfo(_jobs.myjob3.pathhead_ok + day1 + "\\");
                     info3ng = new DirectoryInfo(_jobs.myjob3.pathhead_ng + day1 + "\\");
-                    int bb3 = int.Parse(info3ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb3 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob3.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob3.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob3.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     info4ok = new DirectoryInfo(_jobs.myjob4.pathhead_ok + day1 + "\\");
                     info4ng = new DirectoryInfo(_jobs.myjob4.pathhead_ng + day1 + "\\");
-                    int bb4 = int.Parse(info4ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb4 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob4.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob4.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob4.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     info5ok = new DirectoryInfo(_jobs.myjob5.pathhead_ok + day1 + "\\");
                     info5ng = new DirectoryInfo(_jobs.myjob5.pathhead_ng + day1 + "\\");
-                    int bb5 = int.Parse(info5ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb5 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob5.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob5.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob5.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     info6ok = new DirectoryInfo(_jobs.myjob6.pathhead_ok + day1 + "\\");
                     info6ng = new DirectoryInfo(_jobs.myjob6.pathhead_ng + day1 + "\\");
-                    int bb6 = int.Parse(info6ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb6 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob6.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob6.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob6.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     info7ok = new DirectoryInfo(_jobs.myjob7.pathhead_ok + day1 + "\\");
                     info7ng = new DirectoryInfo(_jobs.myjob7.pathhead_ng + day1 + "\\");
-                    int bb7 = int.Parse(info7ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb7 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob7.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob7.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob7.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     info8ok = new DirectoryInfo(_jobs.myjob8.pathhead_ok + day1 + "\\");
                     info8ng = new DirectoryInfo(_jobs.myjob8.pathhead_ng + day1 + "\\");
                     info9ok = new DirectoryInfo(_jobs.myjob9.pathhead_ok + day1 + "\\");
@@ -942,27 +796,6 @@ namespace WindowsFormsApplication1
                     info11ng = new DirectoryInfo(_jobs.myjob11.pathhead_ng + day1 + "\\");
                     info12ok = new DirectoryInfo(_jobs.myjob12.pathhead_ok + day1 + "\\");
                     info12ng = new DirectoryInfo(_jobs.myjob12.pathhead_ng + day1 + "\\");
-                    int bb8 = int.Parse(info8ng.CreationTime.ToString("yyyyMMdd"));
-                    try
-                    {
-                        if (bb8 != bbnow)
-                        {
-                            if (Directory.Exists(_jobs.myjob8.pathhead_ng + day1))
-                            {
-                                foreach (string f in Directory.GetFileSystemEntries(_jobs.myjob8.pathhead_ng + day1))
-                                {
-                                    if (File.Exists(f))
-                                    {
-                                        //如果有子文件删除文件
-                                        File.Delete(f);
-                                    }
-                                }
-                                //删除空文件夹
-                                Directory.Delete(_jobs.myjob8.pathhead_ng + day1);
-                            }
-                        }
-                    }
-                    catch { }
                     try
                     {
                         _jobs.myjob1.number = info1ok.GetFileSystemInfos().Length;
@@ -3248,6 +3081,25 @@ namespace WindowsFormsApplication1
             public bool DataMissing;  // 三个值一个都没读到（文件被占用/尚未就绪），不等于过期
         }
 
+        // ★第82轮：授权文件路径统一收口（原三处硬编码 C:\Program Files\test.ini）。
+        //   默认值不变，兼容既有客户机；需要换位置时在 code.ini 增加 [auth] test_ini_path=完整路径
+        //   （相对路径按程序目录解析）。读取与写入必须走同一路径，避免授权状态分裂。
+        private string _authIniPath;
+
+        private string AuthIniPath()
+        {
+            string p = _authIniPath;
+            if (!string.IsNullOrEmpty(p)) return p;
+            string configured = "";
+            try { configured = _config.ReadString("auth", "test_ini_path", ""); } catch { }
+            configured = (configured ?? "").Replace("\0", "").Trim().Trim('"');
+            if (configured.Length > 0 && !Path.IsPathRooted(configured))
+                configured = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, configured);
+            p = configured.Length > 0 ? configured : @"C:\Program Files\test.ini";
+            _authIniPath = p;
+            return p;
+        }
+
         /// <summary>
         /// 读一次 test.ini 并按原判定式算一次。★判定式未作任何放宽：v1&gt;now &amp;&amp; v2&lt;=now &amp;&amp; v3&lt;=now。
         /// 本方法只负责"取数 + 计算"，不写文件、不碰界面。
@@ -3255,11 +3107,12 @@ namespace WindowsFormsApplication1
         private AuthSnapshot ReadAuthSnapshot()
         {
             var r = new AuthSnapshot();
+            string authIniPath = AuthIniPath();
             for (int attempt = 0; attempt < 3; attempt++)
             {
                 try
                 {
-                    duini.ReadINIFile("C:\\Program Files\\test.ini");
+                    duini.ReadINIFile(authIniPath);
                     break;
                 }
                 catch (Exception ex)
@@ -3269,8 +3122,8 @@ namespace WindowsFormsApplication1
                     {
                         try
                         {
-                            string dir = Path.GetDirectoryName("C:\\Program Files\\test.ini");
-                            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                            string dir = Path.GetDirectoryName(authIniPath);
+                            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                         }
                         catch { }
                         Thread.Sleep(100);
@@ -8657,7 +8510,7 @@ namespace WindowsFormsApplication1
             try
             {
                 // ★ 关键修复：防止关闭对话框重复弹出
-                // Application.Exit() 会再次触发 FormClosing 事件
+                // 关闭流程重入时会再次触发 FormClosing 事件
                 if (_isFormClosing)
                 {
                     // 已经在关闭过程中，直接允许关闭，不再弹出对话框
@@ -8771,9 +8624,12 @@ namespace WindowsFormsApplication1
                     // ★ 核心修复：按正确顺序释放相机资源（只做这一件事）
                     ReleaseAllCameras();
 
-                    // ★ 强制退出应用程序（终止所有后台线程和消息循环）
-                    // 这一步确保进程完全退出，不会残留
-                    Application.Exit();
+                    // ★第82轮：不再在 FormClosing 内调用 Application.Exit()。
+                    //   原调用会在窗体关闭过程中再次进入 WinForms 关闭流程，引发
+                    //   "集合已修改；可能无法执行枚举操作"（现场日志 2026-12-12 10:57:35），
+                    //   使本方法提前跳入 catch，后续清理链路存在被跳过风险。
+                    //   放行本次关闭即可：Form1_FormClosed 会执行 SafeCleanupBeforeDispose 并 Environment.Exit(0)。
+                    _logger.WriteLog("关闭清理完成，放行窗体关闭");
                 }
                 else
                 {
@@ -12265,11 +12121,12 @@ namespace WindowsFormsApplication1
                             return;
                         }
 
-                        // ★ 确保 duini 已初始化
+                        // ★ 确保 duini 已初始化（与启动读取同一路径，见 AuthIniPath）
+                        string authIniPath = AuthIniPath();
                         try
                         {
                             if (string.IsNullOrEmpty(duini.FileName))
-                                duini.ReadINIFile("C:\\Program Files\\test.ini");
+                                duini.ReadINIFile(authIniPath);
                         }
                         catch { }
 
@@ -12287,7 +12144,7 @@ namespace WindowsFormsApplication1
                         }
                         catch (Exception ex)
                         {
-                            _logger.WriteLog("解码: 写test.ini失败: " + ex.Message);
+                            _logger.WriteLog("解码: 写test.ini失败(" + authIniPath + "): " + ex.Message);
                         }
 
                         // ★ 再写 code.ini（加密码）

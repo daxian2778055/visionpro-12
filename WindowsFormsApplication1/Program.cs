@@ -163,6 +163,27 @@ namespace WindowsFormsApplication1
                     return;   // 不创建主窗体；using(Mutex) 与 ProcessExit 兜底日志收尾
                 }
 
+                // ★第82轮：部署自检——程序目录不可写时 code.ini/日志/崩溃标记会静默失败，
+                //   安装到 Program Files 且未放开权限时尤其明显。启动时探测一次并明确提醒。
+                try
+                {
+                    string probePath = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
+                        ".writetest_" + Guid.NewGuid().ToString("N"));
+                    System.IO.File.WriteAllText(probePath, "ok");
+                    try { System.IO.File.Delete(probePath); } catch { }
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        GetErrorLog().WriteLog("程序目录不可写: " + AppDomain.CurrentDomain.BaseDirectory + " " + ex.Message);
+                    }
+                    catch { }
+                    MessageBox.Show("程序目录不可写：\n" + AppDomain.CurrentDomain.BaseDirectory +
+                        "\n\n配置保存、日志与授权数据可能无法落盘。\n请将程序安装到可写目录，或用管理员权限运行权限开通工具后再使用。",
+                        "权限提醒", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+
                 try
                 {
                     Application.Run(new Form1());
