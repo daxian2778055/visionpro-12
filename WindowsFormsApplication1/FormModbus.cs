@@ -1265,6 +1265,10 @@ namespace WindowsFormsApplication1
         private string _schemeLastRequestValue;
         private int _schemeLastRequestTick = int.MinValue;
         private int _schemeSameAckTick; // ★2026-12-08：请求=当前方案时直接回执的节流时戳（SchemeSameAckIntervalMs）
+        // ★第83轮：同方案请求提示去重键。PLC 不复位切换寄存器时会每轮命中“请求=当前方案”，
+        //   原每 5 秒补报一条限流日志污染日志；改为同一请求持续期间只提示一次，
+        //   请求值复位/变化或真正执行切型后清键，再次命中时重新提示一次。
+        private string _sameSchemeNoticeKey;
 
         private int _lastTrigReadFailLogTick; // ★R11：读失败跳过触发判定的限流日志时戳
         private int _commFailCount = 0;
@@ -1784,14 +1788,33 @@ namespace WindowsFormsApplication1
                         if (_schemeLastRequestValue == null || ackValue != _schemeLastRequestValue)
                             _schemeAckEchoValue = ackValue;
                         if (sameScheme)
-                            WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
-                                "[方案回执-同方案成功]", m => Log(m),
-                                "请求方案与当前方案相同，未切换，已回写返回值：通道 " + switchChannel + " = " + ackValue, 5000);
+                        {
+                            // ★第83轮：同方案持续请求（PLC 不复位切换寄存器）只提示一次，原每 5 秒补报会刷屏。
+                            string ackNoticeKey = "ack|" + (_schemeLastRequestValue ?? "") + "|" + switchChannel + "|" + ackValue;
+                            if (!string.Equals(_sameSchemeNoticeKey, ackNoticeKey, StringComparison.Ordinal))
+                            {
+                                _sameSchemeNoticeKey = ackNoticeKey;
+                                Log("请求方案与当前方案相同，未切换，已回写返回值：通道 " + switchChannel + " = " + ackValue + "（同一请求持续期间仅提示一次）");
+                            }
+                        }
                         else
                             Log("方案切换成功，已回执切换通道 " + switchChannel + " = " + ackValue);
                         return true;
                     }
-                    Log("方案切换回执写入失败（PLC 侧靠超时判 NG）：通道 " + switchChannel + " = " + ackValue + "；" + fins_temp);
+                    string failMsg = "方案切换回执写入失败（PLC 侧靠超时判 NG）：通道 " + switchChannel + " = " + ackValue + "；" + fins_temp;
+                    if (sameScheme)
+                    {
+                        // ★第83轮：同方案持续请求下写失败每 200ms 重试一次，原实现会 5 条/秒刷屏；
+                        //   同一请求值+同一失败原因持续期间只记一次（原因或请求变化后重新提示）。
+                        string failKey = "ackfail|" + (_schemeLastRequestValue ?? "") + "|" + switchChannel + "|" + ackValue + "|" + fins_temp;
+                        if (!string.Equals(_sameSchemeNoticeKey, failKey, StringComparison.Ordinal))
+                        {
+                            _sameSchemeNoticeKey = failKey;
+                            Log(failMsg);
+                        }
+                    }
+                    else
+                        Log(failMsg);
                     return false;
                 }
                 Log("切换回执失败:未找到切换通道对应的数据块 " + switchChannel);
@@ -2097,7 +2120,10 @@ namespace WindowsFormsApplication1
                                                         // ★P1-3：空值不参与切型（历史“重复空事件”根因）；自己写回的 ACK 回声跳过。
                                                         string schemeVal = shuju_temp.Replace("\0", "").Trim();
                                                         if (schemeVal.Length == 0)
+                                                        {
+                                                            _sameSchemeNoticeKey = null;   // ★第83轮：请求已清空，下次同方案请求重新允许提示
                                                             continue;
+                                                        }
                                                         if (_schemeAckEchoValue != null && schemeVal != _schemeAckEchoValue && schemeVal != _schemeLastRequestValue)
                                                             _schemeAckEchoValue = null;
                                                         if (_schemeAckEchoValue != null && schemeVal == _schemeAckEchoValue)
@@ -2116,23 +2142,24 @@ namespace WindowsFormsApplication1
                                                             // 之后真正需要切换时的重试（限流时戳由下方切换分支维护）。
                                                             _schemeLastRequestValue = schemeVal;
                                                             string sameAckVal = (camera_dic[13][1] ?? "").Replace("\0", "").Trim();
+                                                            string sameNotice = null;
                                                             if (camera_dic[13][2] != "true")
-                                                            {
-                                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
-                                                                    "[方案回执-同方案]", m => Log(m),
-                                                                    "请求方案[" + schemeVal + "]与当前方案相同；未勾选返回值，不回写", 5000);
-                                                            }
+                                                                sameNotice = "未勾选返回值，不回写";
                                                             else if (!CommTriggerHelper.IsSchemeReturnValueSet(sameAckVal))
-                                                            {
-                                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
-                                                                    "[方案回执-同方案]", m => Log(m),
-                                                                    "请求方案[" + schemeVal + "]与当前方案相同；返回值未配置（空/无），不回写", 5000);
-                                                            }
+                                                                sameNotice = "返回值未配置（空/无），不回写";
                                                             else if (sameAckVal == schemeVal)
+                                                                sameNotice = "返回值与请求值相同，写回无意义（请把返回值设为复位值，如 0）";
+                                                            if (sameNotice != null)
                                                             {
-                                                                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
-                                                                    "[方案回执-同方案]", m => Log(m),
-                                                                    "请求方案[" + schemeVal + "]与当前方案相同；返回值与请求值相同，写回无意义（请把返回值设为复位值，如 0）", 5000);
+                                                                // ★第83轮（现场日志刷屏）：PLC 不复位切换寄存器时会每轮命中“请求=当前方案”，
+                                                                //   原每 5 秒补报一条限流日志，长期运行污染日志；改为同一请求持续期间只提示一次，
+                                                                //   请求值复位/变化或真正切型后（下方清键）再次命中时仍会提示一次。
+                                                                string noticeKey = schemeVal + "|" + sameNotice;
+                                                                if (!string.Equals(_sameSchemeNoticeKey, noticeKey, StringComparison.Ordinal))
+                                                                {
+                                                                    _sameSchemeNoticeKey = noticeKey;
+                                                                    Log("请求方案[" + schemeVal + "]与当前方案相同；" + sameNotice + "（同一请求持续期间仅提示一次）");
+                                                                }
                                                             }
                                                             else
                                                             {
@@ -2147,6 +2174,10 @@ namespace WindowsFormsApplication1
                                                             }
                                                             continue;
                                                         }
+
+                                                        // ★第83轮：请求已不是“同方案持续请求”（值变化/复位或即将真正切型），
+                                                        //   清空去重键，后续再次命中同方案请求时允许重新提示一次。
+                                                        _sameSchemeNoticeKey = null;
 
                                                         // 同值重试限流：值变化立即放行；同值 5s 内不重复派发。
                                                         int schemeNow = Environment.TickCount;
