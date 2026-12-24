@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "EA8D72F2A03E2DB1847961A59512256B644DA979A71AC735015C3588C76E1F39"
+        "sha256":  "23687061ECFCBF86E8D5756F0AA5A5BCBD7FE93B037E82DAEC3257E46220420A"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -109,7 +109,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera58Events.cs",
-        "sha256":  "52AA096F7223A5272BB8690A7412B37D5C030268C53D15B5E61D42DE21643631"
+        "sha256":  "579402B5311C2CD6B84DD89B0675EEBF1AA9B1A62AAF33CAC58FB0C001760A29"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera912Events.cs",
@@ -117,15 +117,15 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "C281C65AB5C10FB5FC82C11D84675EE5276E3B431DE5CB849390D127DCAD4A1B"
+        "sha256":  "D742AE64326631F18E3AF6AB9FA6EBFC2EC14F2A62DEF49E95EB4AAD441CBD2F"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
-        "sha256":  "AB7A36B736E21262A322D15709F526CE372D457BB329AED87CC4066C5CA83251"
+        "sha256":  "31C6A6F44EB4A1A2B2F085290CC7382707460B9B587FB9935E769F3ACB352AB7"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
-        "sha256":  "4E53CFFCBCA2E853CE92EF5C5A806D9EF05A4AC5BB7DD776E428309395210EA9"
+        "sha256":  "E605479E06E77E646F2ED0C3FDABAEE530AB5502A8FF65CA28E83DD9BAD07EE9"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.ErrorDisplay.cs",
