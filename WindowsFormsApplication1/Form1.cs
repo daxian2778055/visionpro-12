@@ -326,6 +326,9 @@ namespace WindowsFormsApplication1
             }
             // ★第74轮：每相机原图模式；旧 [Display] RawImageMode 仅作未配置 RawCameraN 时的默认值。
             LoadCameraDisplayModes();
+            // ★第85轮：每相机结果图记录索引（默认0，越界/非法回退0）；先读配置再建控件，避免初始化事件误写盘。
+            LoadResultRecordIndexes();
+            InitializeResultRecordIndexControls();
             // 交互期间隔：★第57轮起不再开放给现场，由全局最小间隔派生（一半、地板 8ms）。
             //   它的生效条件本来就是"严格小于全局间隔"（见 TryClaimRenderBudget）——填得比全局大就是个死框，
             //   一个只在特定大小关系下才起作用的量不该占现场一格。历史两次踩坑都在这条上：
@@ -6354,9 +6357,12 @@ namespace WindowsFormsApplication1
                                             bool fallbackQueued = false;
                                             try
                                             {
-                                                ICogRecord fallbackRec = myjob.block.CreateLastRunRecord().SubRecords[0];
-                                                RememberResultRecord(slotRender, myjob.block, fallbackRec);
-                                                fallbackQueued = TryBeginInvoke(() => RenderCameraFrame(slotRender, fallbackRec, myjob, camIdx, true, rawEpoch, myjob.block));
+                                                ICogRecord fallbackRec = CreateResultRecordByIndex(myjob.block, slotRender);
+                                                if (fallbackRec != null)
+                                                {
+                                                    RememberResultRecord(slotRender, myjob.block, fallbackRec);
+                                                    fallbackQueued = TryBeginInvoke(() => RenderCameraFrame(slotRender, fallbackRec, myjob, camIdx, true, rawEpoch, myjob.block));
+                                                }
                                             }
                                             catch (Exception exFallback)
                                             {
@@ -6386,10 +6392,19 @@ namespace WindowsFormsApplication1
                                         try
                                         {
                                             // ★ 仅在真正需要渲染本帧时才生成运行记录（原代码无论渲染开关、无论本帧是否被节流丢弃，每帧都执行 CreateLastRunRecord）
-                                            ICogRecord rec = myjob.block.CreateLastRunRecord().SubRecords[0];
-                                            RememberResultRecord(slotRender, myjob.block, rec);
-                                            if (!TryBeginInvoke(() => RenderCameraFrame(slotRender, rec, myjob, camIdx, false, displayEpoch, myjob.block)))
+                                            // ★第85轮：按该路配置的 LastRun 子记录索引取图，越界自动回退 0。
+                                            ICogRecord rec = CreateResultRecordByIndex(myjob.block, slotRender);
+                                            if (rec == null)
+                                            {
+                                                // 没有可用子记录：保留上一帧画面，释放单飞标志等待下一帧重试。
                                                 Volatile.Write(ref _renderBusy[slotRender], 0);
+                                            }
+                                            else
+                                            {
+                                                RememberResultRecord(slotRender, myjob.block, rec);
+                                                if (!TryBeginInvoke(() => RenderCameraFrame(slotRender, rec, myjob, camIdx, false, displayEpoch, myjob.block)))
+                                                    Volatile.Write(ref _renderBusy[slotRender], 0);
+                                            }
                                         }
                                         catch (Exception exRender)
                                         {

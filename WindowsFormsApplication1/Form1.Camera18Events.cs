@@ -435,6 +435,9 @@ namespace WindowsFormsApplication1
                 else
                     _config.WriteString("camera12", "triggeren", "false");
 
+                // ★第85轮：保存参数时兜底落盘每路结果图记录索引（控件变化时已即时写过一次）。
+                SaveResultRecordIndexes();
+
                 _config.WriteString("zhendongpan", "path", textBox19.Text);
                 int geshu = comboBox38.Items.Count;
                 _config.WriteString("canshu", "geshu", geshu.ToString());

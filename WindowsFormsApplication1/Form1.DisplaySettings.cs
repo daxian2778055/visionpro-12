@@ -2523,8 +2523,8 @@ namespace WindowsFormsApplication1
                         rec = _lastResultRecord[slot];
                     else
                     {
-                        rec = block.CreateLastRunRecord().SubRecords[0];
-                        if (!object.ReferenceEquals(job.block, block) || epoch != CaptureDisplayEpoch(slot)) return;
+                        rec = CreateResultRecordByIndex(block, slot);
+                        if (rec == null || !object.ReferenceEquals(job.block, block) || epoch != CaptureDisplayEpoch(slot)) return;
                         RememberResultRecord(slot, block, rec);
                     }
                     int recordVersion = Volatile.Read(ref _resultRecordVersion[slot]);
@@ -2643,6 +2643,211 @@ namespace WindowsFormsApplication1
             _lastResultBlock[slot] = null;
             System.Threading.Interlocked.Increment(ref _resultRecordVersion[slot]);
             System.Threading.Volatile.Write(ref _resultRecordDirty[slot], 0);
+        }
+
+        #endregion
+
+        #region 第85轮：每相机结果图记录索引选择
+
+        // ★第85轮：每路结果图显示使用 CreateLastRunRecord().SubRecords[index] 中的哪一个子记录。
+        //   默认 0（与历史行为一致）；配置键 code.ini [cameraN] record_index，非法/越界统一回退 0。
+        //   运行时还必须按每次 LastRunRecord 的实际 SubRecords.Count 校验，不能只在启动时校验一次。
+        private readonly int[] _resultRecordIndex = new int[12];
+        // 每路最近一次“索引越界回退 0”的提示键，避免每帧刷日志。
+        private readonly string[] _resultIndexWarnKey = new string[12];
+        private readonly NumericUpDown[] _recordIndexNud = new NumericUpDown[12];
+        private const int ResultRecordIndexMax = 999;
+
+        /// <summary>启动读取每路结果记录索引；缺失按 0，非整数或超出 0~999 按 0 并记日志。</summary>
+        private void LoadResultRecordIndexes()
+        {
+            for (int slot = 0; slot < 12; slot++)
+            {
+                int index = 0;
+                string raw = null;
+                try { raw = _config.ReadString("camera" + (slot + 1), "record_index", "0"); }
+                catch { raw = null; }
+                string trimmed = (raw ?? "").Trim();
+                if (!int.TryParse(trimmed, out index) || index < 0 || index > ResultRecordIndexMax)
+                {
+                    // 键缺失走默认 "0" 不提示；只有现场改坏/手改非法值才点名，避免正常启动刷日志。
+                    if (trimmed.Length > 0 && trimmed != "0")
+                    {
+                        try
+                        {
+                            _logger.WriteLog("相机" + (slot + 1) + " 配置的结果图记录索引 \"" + raw
+                                + "\" 非法（须 0~" + ResultRecordIndexMax + " 整数），已回退 0");
+                        }
+                        catch { }
+                    }
+                    index = 0;
+                }
+                System.Threading.Volatile.Write(ref _resultRecordIndex[slot], index);
+            }
+        }
+
+        /// <summary>把当前 12 个索引控件值写入 code.ini（“保存参数”兜底落盘）。</summary>
+        private void SaveResultRecordIndexes()
+        {
+            for (int slot = 0; slot < 12; slot++)
+            {
+                int index = System.Threading.Volatile.Read(ref _resultRecordIndex[slot]);
+                var nud = _recordIndexNud[slot];
+                if (nud != null && !nud.IsDisposed)
+                {
+                    try { index = decimal.ToInt32(nud.Value); }
+                    catch { index = 0; }
+                }
+                if (index < 0 || index > ResultRecordIndexMax) index = 0;
+                try { _config.WriteString("camera" + (slot + 1), "record_index", index.ToString()); }
+                catch (Exception ex)
+                {
+                    try { _logger.WriteLog("相机" + (slot + 1) + " 保存结果图记录索引失败: " + ex.Message); } catch { }
+                }
+            }
+        }
+
+        /// <summary>在 12 个相机配置页底部各放一个索引控件（动态创建，避免改动巨大的 Designer 文件）。</summary>
+        private void InitializeResultRecordIndexControls()
+        {
+            Control[] pages =
+            {
+                tabPage1, tabPage2, tabPage3, tabPage4, tabPage7, tabPage8,
+                tabPage9, tabPage10, tabPage11, tabPage12, tabPage13, tabPage14
+            };
+            for (int slot = 0; slot < 12 && slot < pages.Length; slot++)
+            {
+                Control page = pages[slot];
+                if (page == null || page.IsDisposed) continue;
+                try
+                {
+                    // 各相机页都开了 AutoScroll，贴到现有内容最下方，确保不遮挡任何已有控件。
+                    int bottom = 0;
+                    foreach (Control child in page.Controls)
+                    {
+                        if (child == null) continue;
+                        if (child.Bottom > bottom) bottom = child.Bottom;
+                    }
+                    int top = bottom + 6;
+
+                    var label = new Label();
+                    label.AutoSize = true;
+                    label.Text = "结果图记录索引(0起，越界回退0):";
+                    label.Location = new Point(12, top + 4);
+
+                    var nud = new NumericUpDown();
+                    nud.Minimum = 0;
+                    nud.Maximum = ResultRecordIndexMax;
+                    nud.Size = new Size(64, 21);
+                    nud.Name = "nudResultRecordIndex" + (slot + 1);
+                    nud.Tag = slot;
+
+                    int initial = System.Threading.Volatile.Read(ref _resultRecordIndex[slot]);
+                    if (initial < 0 || initial > ResultRecordIndexMax) initial = 0;
+                    nud.Value = initial;
+
+                    page.Controls.Add(label);
+                    page.Controls.Add(nud);
+                    // PreferredSize 立即按文本计算宽度，避免 AutoSize 尚未布局时 label.Right 偏小导致重叠。
+                    nud.Location = new Point(12 + label.PreferredSize.Width + 8, top);
+                    // 初始化完成后再挂事件，避免赋值触发写盘/刷新。
+                    nud.ValueChanged += ResultRecordIndexNud_ValueChanged;
+                    _recordIndexNud[slot] = nud;
+                }
+                catch (Exception ex)
+                {
+                    try { _logger.WriteLog("相机" + (slot + 1) + " 创建结果图记录索引控件失败: " + ex.Message); } catch { }
+                }
+            }
+        }
+
+        /// <summary>索引控件变化：立即更新内存值、落盘，并让结果画面按新索引刷新。</summary>
+        private void ResultRecordIndexNud_ValueChanged(object sender, EventArgs e)
+        {
+            var nud = sender as NumericUpDown;
+            if (nud == null || nud.IsDisposed) return;
+            int slot = -1;
+            try { if (nud.Tag != null) slot = Convert.ToInt32(nud.Tag); }
+            catch { slot = -1; }
+            if (slot < 0 || slot >= 12) return;
+
+            int index;
+            try { index = decimal.ToInt32(nud.Value); }
+            catch { index = 0; }
+            if (index < 0 || index > ResultRecordIndexMax) index = 0;
+            System.Threading.Volatile.Write(ref _resultRecordIndex[slot], index);
+            try { _config.WriteString("camera" + (slot + 1), "record_index", index.ToString()); }
+            catch (Exception ex)
+            {
+                try { _logger.WriteLog("相机" + (slot + 1) + " 保存结果图记录索引失败: " + ex.Message); } catch { }
+            }
+            ApplyResultRecordIndexChange(slot, index);
+        }
+
+        /// <summary>索引变化后：清该路缓存；若结果模式且已有结果画面，立即后台补取一次新索引画面。</summary>
+        private void ApplyResultRecordIndexChange(int slot, int index)
+        {
+            if (slot < 0 || slot >= 12) return;
+            bool hadResult = _lastResultRecord[slot] != null;
+            ClearLastResultRecord(slot);
+            try { _logger.WriteLog("相机" + (slot + 1) + " 结果图记录索引改为 " + index + "（越界自动回退0）"); }
+            catch { }
+            // 原图模式下显示的是采集原图，不依赖结果记录；切回结果或下一帧检测会自然使用新索引。
+            // 结果模式下若之前有结果画面，复用既有补取流程立即刷新；运行中若补取抢不到令牌，下一帧也会刷新。
+            if (!hadResult || IsRawDisplayActive(slot)) return;
+            var cd = _cogDisplay != null && slot < _cogDisplay.Length ? _cogDisplay[slot] : null;
+            if (cd != null && !cd.IsDisposed) RestoreResultViewAfterRaw(slot, cd);
+        }
+
+        /// <summary>按每路配置的索引创建结果记录：越界/异常回退 0；SubRecords 为空返回 null（调用方保留上一帧）。</summary>
+        private ICogRecord CreateResultRecordByIndex(CogToolBlock block, int slot)
+        {
+            if (slot < 0 || slot >= 12) return null;
+            if (block == null)
+            {
+                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                    "result-record-null-block-" + slot, m => _logger.WriteLog(m),
+                    "相机" + (slot + 1) + " 结果记录创建失败：流程块为空", 10000);
+                return null;
+            }
+            ICogRecord lastRun = block.CreateLastRunRecord();
+            if (lastRun == null)
+            {
+                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                    "result-record-null-lastrun-" + slot, m => _logger.WriteLog(m),
+                    "相机" + (slot + 1) + " 结果记录为空（LastRunRecord 为 null），保留上一帧", 10000);
+                return null;
+            }
+            var subRecords = lastRun.SubRecords;
+            if (subRecords == null || subRecords.Count <= 0)
+            {
+                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                    "result-record-empty-" + slot, m => _logger.WriteLog(m),
+                    "相机" + (slot + 1) + " 当前 LastRun 记录无子记录，保留上一帧", 10000);
+                return null;
+            }
+            int requested = System.Threading.Volatile.Read(ref _resultRecordIndex[slot]);
+            int actualIndex = requested;
+            if (actualIndex < 0 || actualIndex >= subRecords.Count)
+            {
+                actualIndex = 0;
+                string warnKey = "record-index-" + slot + "-" + requested + "-" + subRecords.Count;
+                if (!string.Equals(_resultIndexWarnKey[slot], warnKey, StringComparison.Ordinal))
+                {
+                    _resultIndexWarnKey[slot] = warnKey;
+                    try
+                    {
+                        _logger.WriteLog("相机" + (slot + 1) + " 结果图记录索引 " + requested
+                            + " 超出当前 LastRun 子记录范围（0~" + (subRecords.Count - 1) + "），已回退索引 0");
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                _resultIndexWarnKey[slot] = null;
+            }
+            return subRecords[actualIndex];
         }
 
         #endregion
