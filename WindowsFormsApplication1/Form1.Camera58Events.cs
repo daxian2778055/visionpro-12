@@ -148,6 +148,8 @@ namespace WindowsFormsApplication1
             {
                 tongji = 1;
             }
+            // ★第84轮：统计限制时右侧运行结果/清零/存OK图NG图栏不再更新，按开关显隐该栏并让图像区占满右侧
+            ApplyStatisticsPanelLayout();
         }
 
         private void button20_Click(object sender, EventArgs e)

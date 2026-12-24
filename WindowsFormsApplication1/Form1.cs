@@ -2334,6 +2334,7 @@ namespace WindowsFormsApplication1
                 bool tongjiOff = tongjiRaw == "统计限制" || tongjiRaw == "存图限制";
                 comboBox22.SelectedIndex = tongjiOff ? 0 : 1;
                 tongji = tongjiOff ? 0 : 1;
+                ApplyStatisticsPanelLayout();   // ★第84轮：启动按已保存的统计开关决定右侧栏显隐（统计限制时图像区占满右侧）
                 _statOffNoted = false;   // 关闭态也要补一次"(统计关闭)"说明
                 // Replace("\0", "")
                 if (_config.ReadString("camera", "qufan", "IO未反转").Replace("\0", "") == "IO未反转")

@@ -292,6 +292,52 @@ namespace WindowsFormsApplication1
             display();
         }
 
+        // ★第84轮：统计限制时图像区右侧留白（设计器原始值，含 DPI 缩放后的像素）。
+        //   -1 表示尚未抓取；首次 Apply 时按“窗体客户区宽 - 图像区右边界”记录，
+        //   切回统计释放时按该留白恢复，不写死像素值以兼容 DPI 缩放与窗体大小变化。
+        private int _statPanelReservedRight = -1;
+
+        /// <summary>
+        /// ★第84轮：按统计开关（tongji）刷新右侧栏显隐与图像区宽度（仅 UI 线程调用）。
+        /// 统计释放（tongji==1）：显示 groupBox13（清零/运行结果/存OK图/存NG图）与日期戳 label148，
+        ///   图像区右侧恢复原留白；
+        /// 统计限制（tongji==0）：这些内容不再刷新，整列隐藏，图像区 tableLayoutPanel1 向右占满客户区。
+        /// </summary>
+        private void ApplyStatisticsPanelLayout()
+        {
+            try
+            {
+                if (this.InvokeRequired)
+                {
+                    this.BeginInvoke(new Action(ApplyStatisticsPanelLayout));
+                    return;
+                }
+                if (groupBox13 == null || label148 == null || tableLayoutPanel1 == null) return;
+                bool showStatPanel = tongji == 1;
+                // 首次调用先抓取设计器原始右留白（此时控件仍处于设计器布局，未改动过）
+                if (_statPanelReservedRight < 0)
+                {
+                    int rightMargin = this.ClientSize.Width - tableLayoutPanel1.Right;
+                    _statPanelReservedRight = rightMargin > 0 ? rightMargin : 0;
+                }
+                groupBox13.Visible = showStatPanel;
+                label148.Visible = showStatPanel;
+                int targetWidth = showStatPanel
+                    ? this.ClientSize.Width - _statPanelReservedRight - tableLayoutPanel1.Left
+                    : this.ClientSize.Width - tableLayoutPanel1.Left;
+                if (targetWidth > 0 && tableLayoutPanel1.Width != targetWidth)
+                {
+                    tableLayoutPanel1.Width = targetWidth;
+                    tableLayoutPanel1.PerformLayout();
+                }
+            }
+            catch (Exception ex)
+            {
+                // 布局失败不应影响生产流程，仅记日志
+                try { _logger.WriteLog("统计栏显隐布局失败: " + ex.Message); } catch { }
+            }
+        }
+
         /// <summary>
         /// ★第56轮 P2：显示降频参数的**唯一生效入口**（启动读 code.ini 与配置窗点"应用"都走这里）。
         /// 三条纪律：
