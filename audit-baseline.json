@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "21648F1281E7E2160F48262B303C5CA250951A622CA834A8FF0EBF24AE0D7B0D"
+        "sha256":  "161314C41EC11760B385AB76069DAA4D466E81D30BF16CB394404C17DE90928D"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -109,7 +109,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera58Events.cs",
-        "sha256":  "BFABB3F1217025DA9302EC063978464E1CFE09793E9CB09AA7CEDABD34147ACA"
+        "sha256":  "06A41DA4997CBC071E5F30CC46EAB02AB340566B18D484A3E1971FF14E43A48E"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera912Events.cs",
@@ -117,7 +117,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "2EB201D2BAF4A9B6928A09A16F968D118501FF967B7DB1687D2A4483A553F812"
+        "sha256":  "7A4A800DE64BB4492D66DFC749302C9BFD3F6E146279E968019E36EB81857008"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
@@ -125,11 +125,11 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.DisplaySettings.cs",
-        "sha256":  "5C021D2948ED3759BB09D284D5F5A7DD161BC07CB7F9B498D572B2B529F9FE7C"
+        "sha256":  "3D484ABEA7368F1EDA2CFAA00AE10996FD5AD270EAE972838559EF816E235DC0"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.ErrorDisplay.cs",
-        "sha256":  "2F32792B309FC29744385832247B80331DEB24A2FC4BFF4A43A0346EEC2F6146"
+        "sha256":  "91DE48C70FFA8074A3DED11A3157DF0E425AD574C23F386ED3CC6B80B15E3C89"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.UiTheme.cs",
@@ -329,7 +329,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/WindowsFormsApplication1.csproj",
-        "sha256":  "5313AC798A42C1F8C3D3EF43C3E94E9669178A7B42FB68127D9BBC3067669314"
+        "sha256":  "49D942D03EAEB6A8EC1A87B6AC6D3BC68B821F09D3D0F465917DFA420957599F"
     },
     {
         "path":  "WindowsFormsApplication1/Configuration/AppConfiguration.cs",
@@ -389,11 +389,11 @@
     },
     {
         "path":  "WindowsFormsApplication1/Core/Storage/SaveDirectoryIndex.cs",
-        "sha256":  "D6861150AFA93A12854002867F1E7A1370D2702F9D7A53F0369805D82EB99E92"
+        "sha256":  "D758D7933C3990B817C24DC8FFFC33E4BF39F827CFF0F3485C95BB44864A6ED8"
     },
     {
         "path":  "WindowsFormsApplication1/Core/Threading/CameraWorkQueue.cs",
-        "sha256":  "91997C55E8289532A4542D3D0390A3C0BA0FEE4E1B9F94BFEE094A6C0F343DEE"
+        "sha256":  "43A218F0979B24CFDF0F97321903EAC0B3975B65B0CDC9FE0E431502E3BA586E"
     },
     {
         "path":  "WindowsFormsApplication1/Core/Threading/ControlUiDispatcher.cs",
@@ -406,6 +406,10 @@
     {
         "path":  "WindowsFormsApplication1/Core/Threading/IUiDispatcher.cs",
         "sha256":  "FB6B2396188AE3597CD7CEFCE1972BD911F7041EB9CC75782C3F9C134428BABF"
+    },
+    {
+        "path":  "WindowsFormsApplication1/Core/Threading/RetriggerableIoPulse.cs",
+        "sha256":  "2DC02AAD8B82FD1089973D7DF7FDF26F0B252FB2E79CF9C1B10AC3819C7141A5"
     },
     {
         "path":  "WindowsFormsApplication1/DemoControl/UserControlCurve.cs",
@@ -444,6 +448,10 @@
         "sha256":  "E3E260EA73B1A43DCD8820FA6151133CED97E1F6F93CC09E9A23B610B7331ADF"
     },
     {
+        "path":  "WindowsFormsApplication1/Services/CommLinkTimeoutConfig.cs",
+        "sha256":  "642421F63D382991E1EF83B96F6A23CC4414FC17D36AC0EB238732EA0144A19D"
+    },
+    {
         "path":  "WindowsFormsApplication1/Services/CommunicationService.cs",
         "sha256":  "E1F485189D3B702C4B1AE108AED7F3D5941FC947EF7A4FAC67899ACD2B850FDC"
     },
@@ -461,7 +469,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/FinsLink.cs",
-        "sha256":  "B74564FD433435696736EA1D4407CAEDE361CC39B7D35AE13FC9CFE9AD18AB41"
+        "sha256":  "A1D2AB33D2CBE861B486C9F4C1B922BDBD2AB21EC8A07E1AD226BC9E200CCAA5"
     },
     {
         "path":  "WindowsFormsApplication1/Services/FinsLinkContext.cs",
@@ -513,7 +521,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/JobService.cs",
-        "sha256":  "0A8C79278A92F00CE5206C1353FE2F261EB43CA444CF34F12E47E816807FB213"
+        "sha256":  "74419D13E83B4BF0D8CB2E97A1E311D38205342849B4143260AADA05FA93A4C1"
     },
     {
         "path":  "WindowsFormsApplication1/Services/LoggingService.cs",
@@ -529,7 +537,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusRtuLink.cs",
-        "sha256":  "DB34806B7DF219223B2376114528741A6481181EDD5EEDA0B687541D2DE96E40"
+        "sha256":  "778D5F87C25BA75FD3FB677506A88B9FE31B327C2A309B3AFA2D700E8E4F939E"
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusRtuLinkContext.cs",
@@ -549,7 +557,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusTcpLink.cs",
-        "sha256":  "C2E6E3431D72B773D988E44DD1D2900D33433AB654AB4147CFDAE52CFDA1CC4A"
+        "sha256":  "1F5BE7FEE1A917EF68EAFECC50B4BB7C819305AFAFBB08ACF9F6690855B69BF8"
     },
     {
         "path":  "WindowsFormsApplication1/Services/ModbusTcpLinkContext.cs",
@@ -573,7 +581,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/PendingCameraTriggers.cs",
-        "sha256":  "EC9C0B5E44D34B907116CB565B9157D5FDAA6721B39695FFC78BE32C35CDE0B5"
+        "sha256":  "2B861BDB4A45692F0FCD6D77FFE4616953144EA4B8653A8B904D2C6EBAA369EB"
     },
     {
         "path":  "WindowsFormsApplication1/Services/SerialPortGuard.cs",
@@ -648,6 +656,10 @@
         "sha256":  "E8C284411C077811CD272D0E31729662556891172BF97774AE435651536E07A9"
     },
     {
+        "path":  "WindowsFormsApplication1.Tests/RetriggerableIoPulseTests.cs",
+        "sha256":  "FACC08A073C78EA092614C1E97182CD488849DE8517C6BA87157A4C0EE7BFC41"
+    },
+    {
         "path":  "WindowsFormsApplication1.Tests/RunLogHelperTests.cs",
         "sha256":  "8F1EA8BF7BC781AF34D106E74DA0AE4C2DD9B628D7031B1DAE21B76B3A796C0F"
     },
@@ -657,11 +669,11 @@
     },
     {
         "path":  "WindowsFormsApplication1.Tests/SaveDirectoryIndexTests.cs",
-        "sha256":  "D2B65D067EA70EDFED7AA6EB282A9187DBB7ECA61F25F5C3162EC31B983A9964"
+        "sha256":  "B0A61C4550AF313C7D43A65A1A0E1A719332DB839B722208C68DFD295B840F0D"
     },
     {
         "path":  "WindowsFormsApplication1.Tests/WindowsFormsApplication1.Tests.csproj",
-        "sha256":  "3CAAB2E08B98995905FF96F3EAF23C8247E251D50397A36A0106608DC5DA5312"
+        "sha256":  "871CEEA54770462CE8FDE0EE19667E43CB85D5CE943035A9D1579772F6FAFA0F"
     },
     {
         "path":  "WindowsFormsApplication1.Tests/TestDoubles/AppHostStub.cs",
