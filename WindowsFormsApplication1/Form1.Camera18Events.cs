@@ -78,6 +78,8 @@ namespace WindowsFormsApplication1
                     _config.WriteString("camera", "cuntu", "存图释放");
                 if (comboBox22.SelectedIndex == 0)
                     _config.WriteString("camera", "tongji", "统计限制");
+                else if (comboBox22.SelectedIndex == 2)
+                    _config.WriteString("camera", "tongji", "连续显示");
                 else
                     _config.WriteString("camera", "tongji", "统计释放");
                 _config.WriteString("camera", "qufan", button31.Text);

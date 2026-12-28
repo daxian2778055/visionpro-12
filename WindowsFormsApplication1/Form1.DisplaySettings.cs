@@ -299,7 +299,7 @@ namespace WindowsFormsApplication1
 
         /// <summary>
         /// ★第84轮：按统计开关（tongji）刷新右侧栏显隐与图像区宽度（仅 UI 线程调用）。
-        /// 统计释放（tongji==1）：显示 groupBox13（清零/运行结果/存OK图/存NG图）与日期戳 label148，
+        /// 统计释放（tongji==1）/连续显示（tongji==2）：显示 groupBox13（清零/运行结果/存OK图/存NG图）与日期戳 label148，
         ///   图像区右侧恢复原留白；
         /// 统计限制（tongji==0）：这些内容不再刷新，整列隐藏，图像区 tableLayoutPanel1 向右占满客户区。
         /// </summary>
@@ -313,7 +313,7 @@ namespace WindowsFormsApplication1
                     return;
                 }
                 if (groupBox13 == null || label148 == null || tableLayoutPanel1 == null) return;
-                bool showStatPanel = tongji == 1;
+                bool showStatPanel = tongji != 0;
                 // 首次调用先抓取设计器原始右留白（此时控件仍处于设计器布局，未改动过）
                 if (_statPanelReservedRight < 0)
                 {

@@ -628,7 +628,7 @@ namespace WindowsFormsApplication1
                 {
                     feng = 0;
                     cuntu = 0;
-                    tongji = 0;
+                    // ★第87轮：tongji 由界面启动读配置统一赋值（默认0），此处不再写0，避免后台初始化线程与配置加载竞态覆盖“连续显示”模式
                     for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].ok1 = 0; _jobs.Myjobs[_i].roi = false; }
                     // ★复审修复：作业初始化同样会清掉 roi，相机1 的 ROI 菜单临时屏蔽槽位必须一起复位，
                     //   否则 RawCamera1=1 会被残留的 _activeRoiEditSlot=0 永久挡住。
@@ -2334,9 +2334,11 @@ namespace WindowsFormsApplication1
                 //   四行永远停在没有数字的种子文本，现场只能读成"相机拍照次数漏了"。默认改开启。
                 //   同时兼容历史错写：老版本保存段把统计项按"存图限制/存图释放"落盘（字串口径 bug）。
                 string tongjiRaw = _config.ReadString("camera", "tongji", "统计释放").Replace("\0", "");
+                // ★第87轮：tongji 取值 0=统计限制 1=统计释放 2=连续显示（连续运行相机也实时显示四行统计）
                 bool tongjiOff = tongjiRaw == "统计限制" || tongjiRaw == "存图限制";
-                comboBox22.SelectedIndex = tongjiOff ? 0 : 1;
-                tongji = tongjiOff ? 0 : 1;
+                int tongjiMode = tongjiOff ? 0 : (tongjiRaw == "连续显示" ? 2 : 1);
+                comboBox22.SelectedIndex = tongjiMode;
+                tongji = tongjiMode;
                 ApplyStatisticsPanelLayout();   // ★第84轮：启动按已保存的统计开关决定右侧栏显隐（统计限制时图像区占满右侧）
                 _statOffNoted = false;   // 关闭态也要补一次"(统计关闭)"说明
                 // Replace("\0", "")
@@ -5055,7 +5057,7 @@ namespace WindowsFormsApplication1
             var lines = new System.Collections.Generic.List<string>();
             lines.Add("【帧计数归因（只读）】口径：接收=回调收到的帧数，检测完成=界面「检测数」，差额即界面「漏帧」。");
             lines.Add("「接收前」丢弃不产生接收数、不进漏帧——机台触发数比我们的接收数多，缺口就在这组。");
-            lines.Add("「连续运行」的路按设计不参与计件：界面那四行显示原因而不是数字，下面列出的检测数是内部 sum（漏帧对账仍要用它）。");
+            lines.Add("「连续运行」的路在统计释放模式显示原因不给数字；在「连续显示」模式显示内部 sum/oksum/rate 实时帧统计（仅观察，非物料计件）。");
             int activeSlots = 0;
             try
             {
@@ -5101,8 +5103,8 @@ namespace WindowsFormsApplication1
                         + "｜该路启动=" + (job != null ? job.yun : -1)
                         + " 使能=" + (job != null ? job.en : -1));
                     if (FrameAccounting.IsContinuousMode(mode))
-                        lines.Add("  计件口径：连续运行⇒界面四行不给数字、流水号也不递增，本行检测数 "
-                            + detected + " 是内部 sum（只用于漏帧对账）。");
+                        lines.Add("  计件口径：连续运行⇒统计释放模式四行不给数字、流水号也不递增；连续显示模式展示内部 sum/oksum/rate（实时帧统计）。本行检测数 "
+                            + detected + " 是内部 sum。");
                     lines.Add("  " + _frameAcct.Reconcile(i, received, detected));
                     lines.Add("  接收前丢弃" + _frameAcct.TotalBeforeReceive(i)
                         + "（不计入漏帧）：" + _frameAcct.Breakdown(i, FrameAccounting.ReasonGroup.PreReceive));
@@ -6829,9 +6831,11 @@ namespace WindowsFormsApplication1
                     zhuanhuan = 1;
                     // ★第53轮 P0-2：统计关闭时也要把话说一遍（原先是一片没有数字的空标签，
                     //   和"漏计数"看起来一模一样）。_statOffNoted 保证只画一次，不新增常驻 UI 负担。
-                    if ((tongji == 1 || !_statOffNoted) && Interlocked.CompareExchange(ref _uiStatInFlight, 1, 0) == 0)
+                    int statMode = tongji;
+                    if ((statMode != 0 || !_statOffNoted) && Interlocked.CompareExchange(ref _uiStatInFlight, 1, 0) == 0)
                     {
-                        bool statOn = tongji == 1;
+                        bool statOn = statMode != 0;
+                        bool continuousShow = statMode == 2;
 
                         bool queuedStat = TryBeginInvoke(() =>
                         {
@@ -6863,14 +6867,11 @@ namespace WindowsFormsApplication1
                                     SetStatRowIfChanged(_base + 2, "NG数:(不参与检测)");
                                     SetStatRowIfChanged(_base + 3, "合格率:(不参与检测)");
                                 }
-                                else if (FrameAccounting.IsContinuousMode(_jobs.Myjobs[_i].triggerMode))
+                                else if (FrameAccounting.IsContinuousMode(_jobs.Myjobs[_i].triggerMode) && !continuousShow)
                                 {
-                                    // ★第55轮：恢复第53轮误删的 `!= "连续运行"` 边界——连续运行的相机自由跑帧，
-                                    //   按设计**不参与计件**（同族口径还有"连续运行不递增流水号 numberng"）。
-                                    //   内部 sum 照旧累加（漏帧对账要用），只是这四行不给数字：否则现场看到
-                                    //   "检测数:2605 NG数:2605 合格率:0.000"会以为这台相机在狂出 NG。
-                                    //   第53轮那条诚实口径保留——不退回"根本不刷新、停在种子文本无数字"的沉默显示，
-                                    //   而是写明为什么没有数字。
+                                    // ★第55轮：连续运行相机自由跑帧，统计释放(1)下按设计不参与计件展示；
+                                    //   ★第87轮：新增"连续显示"(2)模式后，continuousShow=true 会走下方数字分支实时显示
+                                    //   内部 sum/oksum/rate（仅观察用，不改变流水号/计件日志口径）。
                                     SetStatRowIfChanged(_base, "检测数:(连续运行不参与计件)");
                                     SetStatRowIfChanged(_base + 1, "OK数:(连续运行不参与计件)");
                                     SetStatRowIfChanged(_base + 2, "NG数:(连续运行不参与计件)");
@@ -6899,7 +6900,7 @@ namespace WindowsFormsApplication1
                     {
                         // ★#26 同上一相位：取走即复位，最坏 2 项在队，不再每 35ms 无界排队
                         Volatile.Write(ref _uiLabelInFlight, 0);
-                        if (tongji == 1)
+                        if (tongji != 0)
                         {
                             // ★第26轮#5：各路"是否已开相机"的守卫原先写成 m_nCanOpenDeviceNum > N —— 该字段是
                             //   每次开设备 ++ 的累计数（反复开关会虚高、且中间槽位掉线不体现），改成按槽位判定。

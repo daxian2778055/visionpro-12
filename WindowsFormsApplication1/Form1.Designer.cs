@@ -2554,7 +2554,8 @@ namespace WindowsFormsApplication1
             this.comboBox22.FormattingEnabled = true;
             this.comboBox22.Items.AddRange(new object[] {
             "统计限制",
-            "统计释放"});
+            "统计释放",
+            "连续显示"});
             this.comboBox22.Location = new System.Drawing.Point(7, 84);
             this.comboBox22.Name = "comboBox22";
             this.comboBox22.Size = new System.Drawing.Size(116, 20);

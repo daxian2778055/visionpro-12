@@ -144,6 +144,11 @@ namespace WindowsFormsApplication1
             {
                 tongji = 0;
             }
+            else if (comboBox22.SelectedIndex == 2)
+            {
+                // ★第87轮：新增"连续显示"模式——统计栏照常显示，连续运行相机实时显示检测数/OK数/NG数/合格率
+                tongji = 2;
+            }
             else
             {
                 tongji = 1;
