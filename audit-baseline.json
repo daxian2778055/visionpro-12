@@ -57,7 +57,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/BuildInfo.cs",
-        "sha256":  "161314C41EC11760B385AB76069DAA4D466E81D30BF16CB394404C17DE90928D"
+        "sha256":  "A05CBA0C2363AAF5B26F9ED3031FA56B2B15A98B2FB5B845DEAB46C5914AF798"
     },
     {
         "path":  "WindowsFormsApplication1/ClassIni.cs",
@@ -109,7 +109,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera58Events.cs",
-        "sha256":  "06A41DA4997CBC071E5F30CC46EAB02AB340566B18D484A3E1971FF14E43A48E"
+        "sha256":  "B480297003FCA4C07A78C666749699B13B8838BEC5D93AC8010BE9EA2608B720"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Camera912Events.cs",
@@ -117,7 +117,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Form1.cs",
-        "sha256":  "7A4A800DE64BB4492D66DFC749302C9BFD3F6E146279E968019E36EB81857008"
+        "sha256":  "1F651421707FA95C8C67FD0EB3AB893DEDD17E1F83F4A27CE1AD0B5038E0DDCD"
     },
     {
         "path":  "WindowsFormsApplication1/Form1.Designer.cs",
@@ -277,7 +277,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Myjob.cs",
-        "sha256":  "A521B2E51F8C733D0562D7500F9339F7B778E58F3BF5CB57C54AF04391FCD974"
+        "sha256":  "EEBBAE256C1538F42A4C360F3D6FF6A98DABDA13A8D1020C72F6695B60F1C7A9"
     },
     {
         "path":  "WindowsFormsApplication1/NgImagePreviewForm.cs",
@@ -409,7 +409,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Core/Threading/RetriggerableIoPulse.cs",
-        "sha256":  "2DC02AAD8B82FD1089973D7DF7FDF26F0B252FB2E79CF9C1B10AC3819C7141A5"
+        "sha256":  "B59C1181EF7E05751B596D3BF6CC22936C1CB927CBCDA3B26FCFD4620E31E3B1"
     },
     {
         "path":  "WindowsFormsApplication1/DemoControl/UserControlCurve.cs",
@@ -449,7 +449,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/CommLinkTimeoutConfig.cs",
-        "sha256":  "642421F63D382991E1EF83B96F6A23CC4414FC17D36AC0EB238732EA0144A19D"
+        "sha256":  "B2322B9FAB579A40D8A04EC08F60ACE44D0F2A924E710F6670E37EEA427D50AD"
     },
     {
         "path":  "WindowsFormsApplication1/Services/CommunicationService.cs",
@@ -581,7 +581,7 @@
     },
     {
         "path":  "WindowsFormsApplication1/Services/PendingCameraTriggers.cs",
-        "sha256":  "2B861BDB4A45692F0FCD6D77FFE4616953144EA4B8653A8B904D2C6EBAA369EB"
+        "sha256":  "3B6141025675CD799812AD5E50EB7D0717995A682AF170489F7CE90993527787"
     },
     {
         "path":  "WindowsFormsApplication1/Services/SerialPortGuard.cs",
@@ -602,6 +602,10 @@
     {
         "path":  "WindowsFormsApplication1.Tests/CommGridHelperTests.cs",
         "sha256":  "3E7A991FD845D2DD025169A9AFF631781966D6513D36E9B45B340E0E0BE40C09"
+    },
+    {
+        "path":  "WindowsFormsApplication1.Tests/CommLinkTimeoutConfigTests.cs",
+        "sha256":  "D794C7EC7FB58A28F6979BB6793CBECB442492C1C924C2D53D3CE8380A0998F1"
     },
     {
         "path":  "WindowsFormsApplication1.Tests/CommTriggerHelperTests.cs",
@@ -641,7 +645,7 @@
     },
     {
         "path":  "WindowsFormsApplication1.Tests/PendingCameraTriggersTests.cs",
-        "sha256":  "51EF0D7A8E23956D062CEA5F970A1DEAB1D30DA145B4EBD459169BE480784889"
+        "sha256":  "E9F57510244B734D05DB1816CF806D5CCDD9A42AF1A02812AAA319DED477AC80"
     },
     {
         "path":  "WindowsFormsApplication1.Tests/RenderBudgetTests.cs",
@@ -657,7 +661,7 @@
     },
     {
         "path":  "WindowsFormsApplication1.Tests/RetriggerableIoPulseTests.cs",
-        "sha256":  "FACC08A073C78EA092614C1E97182CD488849DE8517C6BA87157A4C0EE7BFC41"
+        "sha256":  "0B56E3879B286A92F39D11833B25E69F71026FA33F77100A1C376BEC88D051CC"
     },
     {
         "path":  "WindowsFormsApplication1.Tests/RunLogHelperTests.cs",
