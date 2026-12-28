@@ -37,14 +37,14 @@ namespace WindowsFormsApplication1
         public PendingCameraTriggers(int capacity = 3) { _capacity = capacity; }
         public bool HasPending { get { lock (_sync) return _pending.Count > 0; } }
 
-        /// <summary>★第91轮 P1：在途队列里是否存在界面手动触发记录（供停止态调试帧门控放行）。</summary>
+        /// <summary>★第91轮 P1 / ★第92轮 P2-4：队首在途记录是否为界面手动触发。
+        /// 必须只看队首：Take() 永远弹队首，若遍历整条队列找任意手动记录放行，
+        /// 混合队列时会把队首非手动记录错当手动帧消费、并令原手动帧记录错位。</summary>
         public bool HasPendingManual()
         {
             lock (_sync)
             {
-                for (var node = _pending.First; node != null; node = node.Next)
-                    if (node.Value.IsManual) return true;
-                return false;
+                return _pending.First != null && _pending.First.Value.IsManual;
             }
         }
 

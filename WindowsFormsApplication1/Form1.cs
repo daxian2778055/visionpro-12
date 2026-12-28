@@ -125,6 +125,21 @@ namespace WindowsFormsApplication1
         private void AdvanceExecutionEpoch()
         {
             Interlocked.Increment(ref _executionEpoch);
+            // ★第92轮 P2-2：所有推进代次的入口（停止/启动/切型/换流程/关相机）统一立即撤销在途 IO 输出，
+            //   不再等控制器后台线程最长 500ms 才复查代次；RequestReset 非阻塞，仅唤醒对应控制器线程撤线。
+            var pulses = _cameraIoPulses;
+            if (pulses != null)
+            {
+                int n = Math.Min(pulses.Length, 12);
+                for (int i = 0; i < n; i++)
+                {
+                    var p = pulses[i];
+                    if (p != null) p.RequestReset();
+                }
+            }
+            // 旧运行的自动曝光实际值不再代表当前方案，交由新运行重新记录
+            for (int i = 0; i < _autoExposureUs.Length; i++)
+                Interlocked.Exchange(ref _autoExposureUs[i], 0);
         }
         // ★修复（全代码复审）：退出清理幂等标志（FormClosed 与 Dispose 可能各调一次）。
         private int _cleanupDone = 0;
@@ -182,8 +197,8 @@ namespace WindowsFormsApplication1
                     arrPulse[i] = new RetriggerableIoPulse(
                         "cam" + io,
                         () => System.Threading.Volatile.Read(ref _executionEpoch),
-                        high => _jobs.SetOk(io, high ? 1 : -1),
-                        high => _jobs.SetNg(io, high ? 1 : -1),
+                        high => WriteProductionIoLine(io, true, high),
+                        high => WriteProductionIoLine(io, false, high),
                         m => _logger.WriteLog(m));
                     // ★fix③：注入日志落点（写 LoggingService），任务失败经 CameraWorkQueue.WorkerLoop 用 RateLimitedLog 限流记录，不再空 catch 吞
                     // ★第90轮 P1-2：结果队列扩容到 128 且满员打【严重】告警并累计计数
@@ -195,6 +210,120 @@ namespace WindowsFormsApplication1
                 _cameraIoPulses = arrPulse;
             }
         }
+
+        /// <summary>★第92轮：单稳态 IO 控制器专用物理写线通道（返回真实成败，不走旧委托回调）。
+        /// 成功才更新输出标志与状态灯（高=绿/低=红）；写失败返回 false，由控制器保持未知/重试，
+        /// 绝不出现“物理线没写成功但界面亮绿灯、控制器记已到位”的假象。</summary>
+        private bool WriteProductionIoLine(int io, bool isOk, bool high)
+        {
+            if (io < 1 || io > 12) return false;
+            int camIndex = io - 1;
+            if (_disposingFlag) return false;
+            var jobs = _jobs;
+            if (jobs == null || jobs.Myjobs == null || camIndex >= jobs.Myjobs.Length) return false;
+            var job = jobs.Myjobs[camIndex];
+            if (job == null) return false;
+            var cameras = _cameraCtrl.Cameras;
+            if (cameras == null || camIndex >= cameras.Length || cameras[camIndex] == null) return false;
+            if (camIndex > 0 && (manager1 == null || manager1.JobCount <= camIndex)) return false;
+            bool ok;
+            lock (GetIoLineLock(io))
+            {
+                ok = SetCameraLineOutput(camIndex, isOk ? 1u : 2u, high,
+                    isOk ? ("IO输出" + io) : ("IO输出" + io + "-NG"));
+            }
+            if (ok)
+            {
+                // 与旧 SetOk/SetNg 同锁序更新成对标志，但静默写字段避免再次触发旧委托（旧委托内含 IOyanshi 睡眠）
+                lock (isOk ? job.locker_ok : job.locker_ng)
+                {
+                    if (isOk)
+                    {
+                        job.outputok2 = high ? 1 : -1;
+                        job.SetOkFlagSilent(high ? 1 : 0);
+                    }
+                    else
+                    {
+                        job.outputng2 = high ? 1 : -1;
+                        job.SetNgFlagSilent(high ? 1 : 0);
+                    }
+                }
+                UpdateIoPulseLamp(io, isOk, high);
+            }
+            return ok;
+        }
+
+        /// <summary>★第92轮：按相机路号取原有 IO 输出线锁，保证新旧写线路径互斥。</summary>
+        private object GetIoLineLock(int io)
+        {
+            switch (io)
+            {
+                case 1: return locker1;
+                case 2: return locker2;
+                case 3: return locker3;
+                case 4: return locker4;
+                case 5: return locker5;
+                case 6: return locker6;
+                case 7: return locker7;
+                case 8: return locker8;
+                case 9: return locker9;
+                case 10: return locker10;
+                case 11: return locker11;
+                default: return locker12;
+            }
+        }
+
+        /// <summary>★第92轮：单稳态 IO 成功写线后更新对应状态灯（UI 线程异步执行；高=绿/低=红）。</summary>
+        private void UpdateIoPulseLamp(int io, bool isOk, bool high)
+        {
+            Color color = high ? Color.Green : Color.Red;
+            SafeBeginInvoke(() =>
+            {
+                Button btn = GetIoPulseLampButton(io, isOk);
+                if (btn != null) btn.BackColor = color;
+            });
+        }
+
+        private Button GetIoPulseLampButton(int io, bool isOk)
+        {
+            if (isOk)
+            {
+                switch (io)
+                {
+                    case 1: return button55;
+                    case 2: return button59;
+                    case 3: return button61;
+                    case 4: return button63;
+                    case 5: return button68;
+                    case 6: return button71;
+                    case 7: return button73;
+                    case 8: return button75;
+                    case 9: return button87;
+                    case 10: return button94;
+                    case 11: return button101;
+                    case 12: return button108;
+                }
+            }
+            else
+            {
+                switch (io)
+                {
+                    case 1: return button56;
+                    case 2: return button58;
+                    case 3: return button60;
+                    case 4: return button62;
+                    case 5: return button64;
+                    case 6: return button69;
+                    case 7: return button72;
+                    case 8: return button74;
+                    case 9: return button86;
+                    case 10: return button93;
+                    case 11: return button100;
+                    case 12: return button107;
+                }
+            }
+            return null;
+        }
         public double jiankongshijian;
         public string zhen = "";
         public bool Cun = false;
@@ -203,6 +332,8 @@ namespace WindowsFormsApplication1
         private volatile bool _disposingFlag = false;
         private volatile bool _isFormClosing = false;  // ★ 防止关闭对话框重复弹出
         private volatile bool _switchingScheme = false;  // ★ 方案切换进行中：丢弃回调帧，避免旧帧打到新block
+        // ★第92轮 P2-5：timer17 IO 测试勾选期间禁止检测侧生产 IO 触发，避免测试与控制器双头写线导致状态错乱。
+        private volatile bool _ioTestMode = false;
         private readonly InspectionLifecycle _inspectionLifecycle = new InspectionLifecycle();
 
         // ★ 2026-09-13：触发回帧超时恢复。
@@ -212,8 +343,12 @@ namespace WindowsFormsApplication1
         // ★第90轮 P2：阈值改 code.ini 可配（[Watchdog] TriggerTimeoutMs，默认 3000）；
         // ★第91轮：基础值 + 当前最长曝光联动下限在判定时动态计算（见 EffectiveTriggerFrameTimeoutMs）。
         private int _triggerFrameTimeoutMs = 3000;
+        // ★第92轮 P2-5：自动曝光任务实际下发给相机的曝光值（微秒），界面文本不变时看门狗也能跟随；
+        //   执行代次推进（停止/切型/换流程）时清零。
+        private readonly long[] _autoExposureUs = new long[12];
 
-        /// <summary>★第91轮：按 UI 线程维护的曝光文本快照计算动态曝光下限（微秒→毫秒+2000ms 余量）。</summary>
+        /// <summary>★第91轮/第92轮：计算动态曝光下限（微秒→毫秒+2000ms 余量）。
+        /// 支持带小数的曝光文本，并同时参考自动曝光实际下发值（界面文本不变时也能跟随）。</summary>
         private int ComputeExposureFloorMs()
         {
             long maxExposureUs = 0;
@@ -223,10 +358,23 @@ namespace WindowsFormsApplication1
                 for (int i = 0; i < snap.Length && i < 12; i++)
                 {
                     string s = snap[i];
-                    long v;
-                    if (!string.IsNullOrEmpty(s) && long.TryParse(s.Trim(), out v) && v > maxExposureUs)
-                        maxExposureUs = v;
+                    if (string.IsNullOrEmpty(s)) continue;
+                    string trim = s.Trim();
+                    if (trim.Length == 0) continue;
+                    double d;
+                    if (!double.TryParse(trim, System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out d)
+                        && !double.TryParse(trim, out d))
+                        continue;
+                    if (d <= 0) continue;
+                    long v = (long)Math.Ceiling(d);
+                    if (v > maxExposureUs) maxExposureUs = v;
                 }
+            }
+            for (int i = 0; i < _autoExposureUs.Length && i < 12; i++)
+            {
+                long v = Interlocked.Read(ref _autoExposureUs[i]);
+                if (v > maxExposureUs) maxExposureUs = v;
             }
             return (int)Math.Min(300000L, maxExposureUs / 1000L + 2000L);
         }
@@ -362,6 +510,8 @@ namespace WindowsFormsApplication1
             // ★第89轮 P0-2：通讯触发总门（切型/暂停/未运行一律不收），注入 JobService。
             _jobs.CommTriggerGateClosed = () => _switchingScheme || _inspectionLifecycle.IsPaused || !_jobs.yunxing;
             _config.ReadINIFile(AppDomain.CurrentDomain.BaseDirectory + "//code.ini");
+            // ★第92轮 P2-5：首次启动给 code.ini 追加 [Comm] 超时配置注释模板（已存在段则不修改）
+            CommLinkTimeoutConfig.EnsureIniTemplate();
             // ★第90轮 P2 / ★第91轮：看门狗阈值配置只存基础值；与当前最长曝光的联动下限在每次判定时
             //   动态计算（EffectiveTriggerFrameTimeoutMs / EffectiveContFrameStallTimeoutMs），
             //   运行中修改曝光文本框即刻生效，无需重启。
@@ -3996,6 +4146,12 @@ namespace WindowsFormsApplication1
                 _logger.WriteLog("运行请求被忽略：系统已在运行中");
                 return;
             }
+            // ★第92轮 P2-5：进入生产运行前强制结束 timer17 IO 测试模式（解除勾选会同步复位两路输出/控制器状态），
+            //   避免测试输出与生产单稳态输出双头写同一条物理线。
+            if (checkBox69.CheckState == CheckState.Checked)
+            {
+                try { checkBox69.CheckState = CheckState.Unchecked; } catch { }
+            }
             // ★M12：启动流程哨兵——上一次启动流程未结束时忽略本次点击（防连点排队重复启动）
             if (Interlocked.CompareExchange(ref _startFlowRunning, 1, 0) != 0)
             {
@@ -6424,9 +6580,10 @@ namespace WindowsFormsApplication1
                                 bool ioInverted = string.Equals(shuchuqufan, "Reject", StringComparison.OrdinalIgnoreCase);
                                 bool sendOkPulse = ioInverted ? effectiveNg : !effectiveNg;
                                 bool sendNgPulse = ioInverted ? !effectiveNg : effectiveNg;
-                                // ★第91轮：改为每路可重触发单稳态脉冲（保持期内同极性结果只续期不拉低，
-                                //   无队列积压/丢脉冲；极性变化先断旧线再通新线；停止/切型/退出立即复位）。
-                                if (camIdx >= 0 && camIdx < 12)
+                                // ★第91轮/第92轮：每路可重触发单稳态脉冲（保持期内同极性结果只续期不拉低，
+                                //   无队列积压；极性变化先断旧线再通新线；停止/切型/退出立即复位；
+                                //   IOyanshi 预延时由控制器可中断执行，timer17 测试勾选期间禁止生产侧触发避免双头写线）。
+                                if (camIdx >= 0 && camIdx < 12 && !_ioTestMode)
                                 {
                                     var ioPulse = _cameraIoPulses != null ? _cameraIoPulses[camIdx] : null;
                                     if (ioPulse != null)
@@ -6434,7 +6591,7 @@ namespace WindowsFormsApplication1
                                         bool wantOk = sendOkPulse;
                                         bool underGate = wantOk ? myjob.outputok < 3 : myjob.outputng < 3;
                                         if (underGate)
-                                            ioPulse.Trigger(wantOk, IOOutputMs(myjob), executionEpoch);
+                                            ioPulse.Trigger(wantOk, IOOutputMs(myjob), myjob.IOyanshi, executionEpoch);
                                     }
                                 }
                             }
@@ -6572,6 +6729,13 @@ namespace WindowsFormsApplication1
                                         if (nRet != MyCamera.MV_OK)
                                         {
                                             _logger.WriteLog("Set Exposure Time Fail!+1+" + nRet);
+                                        }
+                                        else
+                                        {
+                                            // ★第92轮 P2-5：记录自动曝光实际值，供看门狗动态下限跟随（负值/异常夹 0）
+                                            if (baoguang_temp > 0)
+                                                Interlocked.Exchange(ref _autoExposureUs[camIdx],
+                                                    (long)Math.Ceiling((double)baoguang_temp));
                                         }
                                     }
                                     catch (Exception ex)
@@ -8776,11 +8940,12 @@ namespace WindowsFormsApplication1
         private readonly int[,] _lineOutputErrTick = new int[12, 16];
         private readonly object _lineOutputModeSync = new object();
 
-        private void SetCameraLineOutput(int camIndex, uint line, bool value, string tag)
+        /// <summary>★第92轮 P1-4/P2-3：返回物理写线是否真正成功（拦截/失败返回 false，不再让上层误记已到位）。</summary>
+        private bool SetCameraLineOutput(int camIndex, uint line, bool value, string tag)
         {
-            if (_disposingFlag || camIndex < 0 || camIndex >= 12) return;
+            if (_disposingFlag || camIndex < 0 || camIndex >= 12) return false;
             var cam = _cameraCtrl.Cameras[camIndex];
-            if (cam == null) return;
+            if (cam == null) return false;
             // ★现场确认：只有 IO2 需要“忘记设输出模式”的自愈；Line0/Line1 不用管。
             uint requestedLine = line;
             if (dahua)
@@ -8791,7 +8956,7 @@ namespace WindowsFormsApplication1
             if (nRet != MyCamera.MV_OK)
             {
                 LogLineOutputError(camIndex, line, tag + ": LineSelector失败", nRet, " line=" + line);
-                return;
+                return false;
             }
             nRet = cam.MV_CC_SetBoolValue_NET("LineInverter", value);
             if (nRet == MyCamera.MV_E_GC_ACCESS && requestedLine == 2 && TrySwitchOutputLine(camIndex, line))
@@ -8800,7 +8965,11 @@ namespace WindowsFormsApplication1
                 nRet = cam.MV_CC_SetBoolValue_NET("LineInverter", value);
             }
             if (nRet != MyCamera.MV_OK)
+            {
                 LogLineOutputError(camIndex, line, tag + ": LineInverter失败", nRet, " val=" + value);
+                return false;
+            }
+            return true;
         }
 
         /// <summary>首次 LineInverter 因“节点访问条件”失败时，尝试把该线切为输出模式（每线一次）。</summary>
@@ -9154,8 +9323,11 @@ namespace WindowsFormsApplication1
                 {
                     _logger.WriteLog("软件关闭");
 
-                    // ★ 立即设置释放标志，阻止 ImageCallBack、timer 等后台操作访问 UI
-                    _disposingFlag = true;
+                    // ★第92轮 P1-4：此处不再提前置 _disposingFlag=true。
+                    //   原实现先置位会让稍后的 IO 复位在 output_camera/SetCameraLineOutput 首行被直接拦截：
+                    //   物理 LineInverter 没拉低，界面灯却置红、控制器也清 _physicalLine 报“复位成功”。
+                    //   本窗口内后台回路由 StopInspectWorkers 设置的 _inspectStop + StopAccepting + 已停定时器/通讯屏蔽；
+                    //   _disposingFlag 延后到 ResetMyJobOutputs(true) 真正确认物理拉低之后再置位。
 
                     // 停止检测入队线程，避免关相机后仍消费旧帧
                     if (!StopInspectWorkers())
@@ -9246,6 +9418,10 @@ namespace WindowsFormsApplication1
                     try { button11_Click_1(null, null); } catch { }
                     Thread.Sleep(100);
                     ResetMyJobOutputs(true);
+
+                    // ★第92轮 P1-4：IO 物理复位完成并确认成功后才置释放标志，阻止后续 ImageCallBack/UI 回调；
+                    //   复位失败时 ResetMyJobOutputs(true) 已打印超时告警，控制器保留 _physicalLine=高，不会假报成功。
+                    _disposingFlag = true;
 
                     // ★修复（全代码复审）：清空在途通讯触发记录，避免跨会话粘滞到下次启动（同 bnClose）。
                     try { _jobs.ClearAllCommTriggerPending(); } catch { }

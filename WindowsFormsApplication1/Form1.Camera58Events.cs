@@ -3232,11 +3232,16 @@ namespace WindowsFormsApplication1
             try { timer17.Interval = Timer17BaseIntervalMs; } catch { }
             if (checkBox69.CheckState == CheckState.Checked)
             {
+                // ★第92轮 P2-5：测试模式期间禁止检测侧单稳态控制器触发（避免双头写线状态错乱），
+                //   并先撤销在途生产脉冲、把两路输出复位到断态后再启动测试节拍。
+                _ioTestMode = true;
+                try { ResetMyJobOutputs(true); } catch { }
                 timer17.Enabled = true;
             }
             else
             {
                 timer17.Enabled = false;
+                _ioTestMode = false;
                 // ★同 timer17_Tick：成对加锁，避免与检测线程输出写竞争
                 var job = _jobs.myjob1;
                 lock (job.locker_ok)
@@ -3249,6 +3254,8 @@ namespace WindowsFormsApplication1
                     job.outputng2 = -1;
                     job.outputng = 0;
                 }
+                // ★第92轮 P2-5：退出测试模式后同步控制器状态，防止物理线经测试路径写高后控制器仍记旧状态
+                try { ResetMyJobOutputs(true); } catch { }
             }
         }
 

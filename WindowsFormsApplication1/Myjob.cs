@@ -118,8 +118,8 @@ public class Myjob
         //   字段加 volatile 补齐可见性；写入仍保留原锁，不改任何调用方与时序。
         private volatile int _changel1 = 0;
         private volatile int _changel2 = 0;
-        public int outputok2 = 0;
-        public int outputng2 = 0;
+        public volatile int outputok2 = 0;
+        public volatile int outputng2 = 0;
         public object locker_ok = new object();
         public object locker_ng = new object();
         public delegateHanndler myhandle;
@@ -155,6 +155,18 @@ public class Myjob
                 }
                 myhandle1?.Invoke();
             }
+        }
+
+        /// <summary>★第92轮：单稳态控制器直接驱动物理线后静默同步 OK 状态标志，不再触发旧委托回调。</summary>
+        public void SetOkFlagSilent(int value)
+        {
+            lock (_outputLock) { _changel1 = value; }
+        }
+
+        /// <summary>★第92轮：同上，静默同步 NG 状态标志。</summary>
+        public void SetNgFlagSilent(int value)
+        {
+            lock (_outputLock) { _changel2 = value; }
         }
 
         /// <summary>

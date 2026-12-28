@@ -13,11 +13,12 @@ namespace WindowsFormsApplication1.Tests
     [TestClass]
     public class PendingCameraTriggersTests
     {
-        private static CameraTriggerRecord Rec(string name)
+        private static CameraTriggerRecord Rec(string name, bool manual = false)
         {
             return new CameraTriggerRecord(
                 new KeyValuePair<string, string>("jieshou", name),
-                new CommTriggerSource(1, 0, name));
+                new CommTriggerSource(1, 0, name),
+                manual);
         }
 
         [TestMethod]
@@ -182,6 +183,22 @@ namespace WindowsFormsApplication1.Tests
             Assert.IsTrue(clearer.Join(3000), "清队线程超时未退出");
             Assert.IsTrue(clearFinished.IsSet);
             Assert.IsFalse(q.HasPending, "Clear 完成后队列应为空");
+        }
+
+        [TestMethod]
+        public void HasPendingManual_只看队首_与Take严格配对()
+        {
+            var q = new PendingCameraTriggers(4);
+            var auto = Rec("auto", false);
+            var manual = Rec("manual", true);
+            Assert.AreEqual(0, q.Execute(auto, () => 0));
+            Assert.AreEqual(0, q.Execute(manual, () => 0));
+            Assert.IsFalse(q.HasPendingManual(),
+                "队首为非手动记录时，不得因后面存在手动记录而放行（Take 只会取到队首非手动记录）");
+            Assert.AreSame(auto, q.Take());
+            Assert.IsTrue(q.HasPendingManual(), "队首切换为手动记录后才允许停止态调机帧放行");
+            Assert.AreSame(manual, q.Take());
+            Assert.IsFalse(q.HasPendingManual());
         }
     }
 }
