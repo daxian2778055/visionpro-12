@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace WindowsFormsApplication1
 {
@@ -9,11 +10,15 @@ namespace WindowsFormsApplication1
         public readonly CommTriggerSource Source;
         /// <summary>★ 2026-09-13：触发登记时刻(UTC)，用于「命令成功却不回帧」的超时监测。</summary>
         public readonly DateTime TriggeredAtUtc;
+        /// <summary>★第86轮：触发登记时的单调高精度时间戳（Stopwatch.GetTimestamp），
+        /// 用于计算“拍照触发→出结果”端到端耗时；不受系统校时跳变影响。</summary>
+        public readonly long TriggeredAtTimestamp;
         public CameraTriggerRecord(KeyValuePair<string, string> payload, CommTriggerSource source)
         {
             Payload = payload;
             Source = source;
             TriggeredAtUtc = DateTime.UtcNow;
+            TriggeredAtTimestamp = Stopwatch.GetTimestamp();
         }
     }
 

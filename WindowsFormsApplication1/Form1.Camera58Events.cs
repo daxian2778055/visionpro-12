@@ -1884,6 +1884,7 @@ namespace WindowsFormsApplication1
                 _rawHasFrame[slot] = false;
                 _rawFallbackActive[slot] = false;
                 _rawResultText[slot] = null;
+                System.Threading.Volatile.Write(ref _rawTextRefreshPending[slot], 0);
                 if (_rawResultLabel[slot] != null && !_rawResultLabel[slot].IsDisposed)
                 {
                     _rawResultLabel[slot].Text = "相机" + (slot + 1);

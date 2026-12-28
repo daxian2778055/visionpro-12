@@ -684,7 +684,7 @@ namespace WindowsFormsApplication1
                     _jobs.myjob12.myhandle1 += new delegateHanndler(IO12NG);
                     for (int _i = 0; _i < 12; _i++) _jobs.Myjobs[_i].Color = false;
                     for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].tishi = false; _jobs.Myjobs[_i].modbustemp = false; _jobs.Myjobs[_i].dengluEn = false; }
-                    for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].runtime = 0; _jobs.Myjobs[_i].runcishu = 0; _jobs.Myjobs[_i].index = -1; _jobs.Myjobs[_i].xianshi = 0; }
+                    for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].runtime = 0; _jobs.Myjobs[_i].latencyMs = 0; _jobs.Myjobs[_i].runcishu = 0; _jobs.Myjobs[_i].index = -1; _jobs.Myjobs[_i].xianshi = 0; }
                     for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].shijianEn = false; _jobs.Myjobs[_i].tcp = false; _jobs.Myjobs[_i].serial = false; }
                     for (int _i = 0; _i < 12; _i++) { _jobs.Myjobs[_i].newrecod = null; _jobs.Myjobs[_i].timespace = 100; }
                     int[] _master = { 0, 6, 12, 18, 24, 30, 36, 42, 48, 54, 60, 66 };
@@ -4659,10 +4659,17 @@ namespace WindowsFormsApplication1
         {
             public readonly Bitmap Image;
             public readonly CameraTriggerRecord Trigger;
-            public InspectionFrame(Bitmap image, CameraTriggerRecord trigger)
+            /// <summary>★第86轮：SDK 回帧回调进入时刻（Stopwatch.GetTimestamp），随帧传递，
+            /// 避免多帧排队时用共享字段互相覆盖导致耗时失真。</summary>
+            public readonly long CallbackTimestamp;
+            /// <summary>★第86轮：该帧曝光时间（微秒，来自 pFrameInfo.fExposureTime）。</summary>
+            public readonly float ExposureUs;
+            public InspectionFrame(Bitmap image, CameraTriggerRecord trigger, long callbackTimestamp, float exposureUs)
             {
                 Image = image;
                 Trigger = trigger;
+                CallbackTimestamp = callbackTimestamp;
+                ExposureUs = exposureUs;
             }
         }
 
@@ -4678,10 +4685,14 @@ namespace WindowsFormsApplication1
             {
                 InspectionFrame frame = null;
                 bool tokenHeld = false;   // ★第26轮#6：本帧是否已占住该路 recordBusy（finally 须释放）
+                int pendingBacklog = 0;
                 lock (_inspectLocks[slot])
                 {
                     if (_frameQueue[slot] != null && _frameQueue[slot].Count > 0)
                         frame = _frameQueue[slot].Dequeue();
+                    // ★第86轮：出队后仍有排队帧说明检测已落后，本帧主动让出全部显示工作（缩略图/record/光栅化），
+                    //   优先把检测队列追平；显示本来就允许丢中间帧，文字结果仍会独立刷新，不影响检测与判定。
+                    if (_frameQueue[slot] != null) pendingBacklog = _frameQueue[slot].Count;
                 }
                 if (frame == null)
                 {
@@ -4729,7 +4740,8 @@ namespace WindowsFormsApplication1
                     ReleaseFrameBitmap(slot);
                     bmp[slot] = frame.Image;
                     var payload = frame.Trigger != null ? frame.Trigger.Payload : default(System.Collections.Generic.KeyValuePair<string, string>);
-                    getrecord(job, payload, frame.Trigger?.Source, frame.Image == null, true);
+                    getrecord(job, payload, frame.Trigger?.Source, frame.Image == null, true,
+                        frame.Trigger, frame.CallbackTimestamp, frame.ExposureUs, pendingBacklog > 0);
                 }
                 catch (Exception ex)
                 {
@@ -4766,7 +4778,8 @@ namespace WindowsFormsApplication1
             }
         }
 
-        private void EnqueueInspectFrame(int slot, Bitmap owned, CameraTriggerRecord trigger)
+        private void EnqueueInspectFrame(int slot, Bitmap owned, CameraTriggerRecord trigger,
+            long callbackTimestamp = 0, float exposureUs = 0f)
         {
             // A null image represents a failed acquisition, processed in order as an NG transaction.
             if (_inspectStop || _disposingFlag || _switchingScheme || slot < 0 || slot >= 12)
@@ -4796,7 +4809,7 @@ namespace WindowsFormsApplication1
                         _logger.WriteLog("相机" + (slot + 1) + "检测过载：待检队列满，丢弃最旧帧（累计" + count + "）");
                     }
                 }
-                _frameQueue[slot].Enqueue(new InspectionFrame(owned, trigger));
+                _frameQueue[slot].Enqueue(new InspectionFrame(owned, trigger, callbackTimestamp, exposureUs));
             }
             try { _inspectSignal[slot].Set(); } catch { }
         }
@@ -5500,7 +5513,8 @@ namespace WindowsFormsApplication1
         /// ★ 2026-09-06（②参数错位修复）：增加 payload 参数，将通讯触发时刻的 inputKey/selection 快照
         /// 在检测前写入 block 输入，避免多触发连续到达时共享 block.Inputs 被覆盖。
         /// </summary>
-        private void getrecord(Myjob myjob, System.Collections.Generic.KeyValuePair<string, string> payload, CommTriggerSource frameSrc = null, bool acquisitionFailed = false, bool tokenHeldByCaller = false)
+        private void getrecord(Myjob myjob, System.Collections.Generic.KeyValuePair<string, string> payload, CommTriggerSource frameSrc = null, bool acquisitionFailed = false, bool tokenHeldByCaller = false,
+            CameraTriggerRecord frameTrigger = null, long frameCallbackTimestamp = 0, float frameExposureUs = -1f, bool shedDisplay = false)
         {
             // ★G1 修复：每槽 recordBusy CAS 互斥——UI 手动回图(~24处)与检测线程都汇流到本方法→block.Run，
             //   _inspectionLifecycle.TryEnter 只是暂停门+计数（允许多个并发进入），挡不住同 block 双线程 Run。
@@ -5546,7 +5560,8 @@ namespace WindowsFormsApplication1
                                 "切方案/关窗中，本帧已接收但未检测，计入漏帧", true);
                         return;
                     }
-                    GetRecordCore(myjob, payload, frameSrc, acquisitionFailed, tokenHeldByCaller);
+                    GetRecordCore(myjob, payload, frameSrc, acquisitionFailed, tokenHeldByCaller,
+                        frameTrigger, frameCallbackTimestamp, frameExposureUs, shedDisplay);
                 }
                 finally { _inspectionLifecycle.Exit(); }
             }
@@ -5632,8 +5647,54 @@ namespace WindowsFormsApplication1
             finally { job.recordBusy = 0; }
         }
 
-        private void GetRecordCore(Myjob myjob, System.Collections.Generic.KeyValuePair<string, string> payload, CommTriggerSource frameSrc, bool acquisitionFailed, bool fromInspectQueue = false)
+        /// <summary>★第86轮：把 Stopwatch ticks 换算成毫秒。</summary>
+        private static double StopwatchTicksToMs(long ticks)
         {
+            if (ticks <= 0) return 0;
+            return ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        }
+
+        /// <summary>
+        /// ★第86轮：计算本帧“拍照触发→出结果”端到端耗时(ms)。
+        /// 口径：
+        /// 1) 软件/通讯触发：触发登记时刻（发软触发命令前）→ 结果生成时刻；
+        /// 2) 硬件 Line0 触发 / 连续运行：主机没有硬件触发沿时刻，用回帧回调时刻 + 本帧曝光时间 → 结果生成时刻；
+        /// 3) 离线回图/重放：无拍照触发，用本次检测入口 → 结果生成时刻。
+        /// 结果始终为非负有限值；异常返回 0，绝不抛异常影响检测。
+        /// </summary>
+        private static double ComputeFrameLatencyMs(CameraTriggerRecord frameTrigger, long frameCallbackTimestamp,
+            float frameExposureUs, long resultTimestamp, long inspectStartTimestamp)
+        {
+            double latency = 0;
+            try
+            {
+                if (frameTrigger != null && frameTrigger.TriggeredAtTimestamp > 0
+                    && resultTimestamp >= frameTrigger.TriggeredAtTimestamp)
+                {
+                    latency = StopwatchTicksToMs(resultTimestamp - frameTrigger.TriggeredAtTimestamp);
+                }
+                else if (frameCallbackTimestamp > 0)
+                {
+                    double fromCallback = resultTimestamp >= frameCallbackTimestamp
+                        ? StopwatchTicksToMs(resultTimestamp - frameCallbackTimestamp) : 0;
+                    double exposureMs = frameExposureUs > 0f ? frameExposureUs / 1000.0 : 0;
+                    latency = exposureMs + fromCallback;
+                }
+                else if (inspectStartTimestamp > 0 && resultTimestamp >= inspectStartTimestamp)
+                {
+                    latency = StopwatchTicksToMs(resultTimestamp - inspectStartTimestamp);
+                }
+            }
+            catch { latency = 0; }
+            if (double.IsNaN(latency) || double.IsInfinity(latency) || latency < 0) latency = 0;
+            return latency;
+        }
+
+        private void GetRecordCore(Myjob myjob, System.Collections.Generic.KeyValuePair<string, string> payload, CommTriggerSource frameSrc, bool acquisitionFailed, bool fromInspectQueue = false,
+            CameraTriggerRecord frameTrigger = null, long frameCallbackTimestamp = 0, float frameExposureUs = -1f, bool shedDisplay = false)
+        {
+            // ★第86轮：检测入口时刻（仅离线回图等没有触发/回帧时间戳时兜底计算耗时）。
+            long inspectStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             EnsureCameraOutWork(); // ★P2-1：本帧用输出队列，惰性初始化一次
             // ★第53轮：本帧是否已在「总数计算」处计入检测数——异常逃逸时据此决定要不要记丢帧。
             bool countedThisFrame = false;
@@ -5799,12 +5860,25 @@ namespace WindowsFormsApplication1
                             }
                             else
                             {
-                                if (camIdx >= 0 && camIdx < 12 && IsRawDisplayActive(camIdx))
+                                // ★第86轮：检测前原图预览只做“在线源位图已就绪”的轻量路径：
+                                //   · 手动回图/重放（trriger==1）源在图位图里且已交给 block，不再在 Run 前做全图 ToBitmap 转换；
+                                //   · 显示关闭（xuanran=false）或 ROI 交互期间不生成；
+                                //   · 整段独立 try/catch：任何显示层异常都不得中断 block.Run 或把本帧变成漏检/丢帧。
+                                if (!shedDisplay && myjob.xuanran && !myjob.roi && myjob.trriger != 1
+                                    && camIdx >= 0 && camIdx < 12 && IsRawDisplayActive(camIdx)
+                                    && bmp[camIdx] != null)
                                 {
-                                    // 在线帧直接读仍然存活的 bmp；手动回图的 myjob.img 已在赋给 block 后释放，
-                                    // 由 TryQueueRawPreviewBeforeRun 从新写入的 block.Input 转换。
-                                    Bitmap preRunSource = myjob.trriger != 1 ? bmp[camIdx] : null;
-                                    rawPreviewHandledBeforeRun = TryQueueRawPreviewBeforeRun(camIdx, preRunSource, myjob.block);
+                                    try
+                                    {
+                                        rawPreviewHandledBeforeRun = TryQueueRawPreviewBeforeRun(camIdx, bmp[camIdx]);
+                                    }
+                                    catch (Exception exPreRaw)
+                                    {
+                                        rawPreviewHandledBeforeRun = false;
+                                        WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                            "raw-pre-run-" + camIdx, m => _logger.WriteLog(m),
+                                            "相机" + (camIdx + 1) + " 检测前原图预览异常（不影响检测）: " + exPreRaw.Message, 10000);
+                                    }
                                 }
                                 try
                                 {
@@ -5884,7 +5958,12 @@ namespace WindowsFormsApplication1
                             {
                                 myjob.runtime = 0;
                             }
-                            myjob.time = (myjob.timewatch != null ? myjob.timewatch.ElapsedMilliseconds : 0) + (long)(myjob.cameraAcqTicks / 1000f);
+                            // ★第86轮：耗时口径改为“拍照触发→出结果”端到端耗时（随帧携带触发/回帧时间戳，避免共享字段被下一帧覆盖）。
+                            long resultTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                            myjob.latencyMs = ComputeFrameLatencyMs(frameTrigger, frameCallbackTimestamp, frameExposureUs,
+                                resultTimestamp, inspectStartTimestamp);
+                            // 兼容既有监控超时判定（jiankongshijian/runcishu）：保留整型毫秒总耗时字段，值取端到端耗时。
+                            myjob.time = (long)Math.Round(myjob.latencyMs, MidpointRounding.AwayFromZero);
                             if (NG)
                             {
                                 if (myjob.time >= jiankongshijian)
@@ -5892,6 +5971,18 @@ namespace WindowsFormsApplication1
                                     tempout1 = "Reject";
                                     tempout2 = "Reject";
                                     cuowu1 = "NG";
+                                }
+                            }
+                            // ★第86轮：原图模式的“结果+耗时”文字在结果确定后立刻刷新，与图片渲染降频/单飞/最小化完全解耦；
+                            //   每路至多1个UI刷新委托在途（最新值覆盖），不再受200ms/5fps限流，也不因本帧图片被丢而不更新。
+                            if (myjob.xuanran && camIdx >= 0 && camIdx < 12 && IsRawDisplayActive(camIdx))
+                            {
+                                try { UpdateRawResultText(camIdx, tempout1, tempout3, myjob.latencyMs); }
+                                catch (Exception exRawText)
+                                {
+                                    WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                        "raw-text-update-" + camIdx, m => _logger.WriteLog(m),
+                                        "相机" + (camIdx + 1) + " 原图结果文字刷新异常（不影响检测）: " + exRawText.Message, 10000);
                                 }
                             }
                        
@@ -6246,15 +6337,25 @@ namespace WindowsFormsApplication1
                                 });
                                 }
                             }
-                            if (myjob.xuanran && !myjob.roi)
+                            // ★第86轮：检测已落后(本帧出队后队列仍非空)时跳过本帧全部显示调度（含 CreateLastRunRecord/原图缩略图），
+                            //   只保留上面的结果文字快照刷新，确保显示永不拖慢检测追帧。
+                            if (!shedDisplay && myjob.xuanran && !myjob.roi)
                             {
-                                int slotRender = int.Parse(myjob.path_number) - 1;
-                                // ★第78轮：检测前已处理原图的帧，检测后只刷新结果文字（限流 5fps），
-                                //   不再进入 _renderBusy/CreateLastRunRecord/二次取图。
-                                if (rawPreviewHandledBeforeRun && IsRawDisplayActive(slotRender)
-                                    && slotRender >= 0 && slotRender < 12)
+                                int parsedSlot;
+                                if (!int.TryParse(myjob.path_number, out parsedSlot) || parsedSlot < 1 || parsedSlot > 12)
                                 {
-                                    UpdateRawResultText(slotRender, tempout1, tempout3, myjob.runtime, false);
+                                    // ★第86轮：显示层不得因流程号异常抛到外层 catch 而跳过本帧后续存图等逻辑。
+                                    WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                        "render-slot-parse-" + (myjob.path_number ?? ""), m => _logger.WriteLog(m),
+                                        "流程号非法（\"" + (myjob.path_number ?? "") + "\"），本帧跳过显示（检测结果不受影响）", 10000);
+                                }
+                                else
+                                {
+                                int slotRender = parsedSlot - 1;
+                                // ★第78轮：检测前已处理原图的帧，检测后不再进入 _renderBusy/CreateLastRunRecord/二次取图。
+                                // ★第86轮：结果文字/耗时已在检测结果确定处独立刷新（与本处渲染降频/单飞无关），这里只管图片。
+                                if (rawPreviewHandledBeforeRun && IsRawDisplayActive(slotRender))
+                                {
                                 }
                                 else
                                 {
@@ -6269,6 +6370,10 @@ namespace WindowsFormsApplication1
                                 if (slotRender >= 0 && slotRender < 12
                                     && Interlocked.CompareExchange(ref _renderBusy[slotRender], 1, 0) == 0)
                                 {
+                                    // ★第86轮：显示调度异常兜底隔离——任何显示层异常都不得冒泡到检测主流程（否则会跳过后续存图等逻辑），
+                                    //   且必须释放本次占用的 _renderBusy，防止该路从此永久不再刷新。
+                                    try
+                                    {
                                     bool rawDisplay = IsRawDisplayActive(slotRender);
                                     int displayEpoch = CaptureDisplayEpoch(slotRender);
                                     bool renderClaimed;
@@ -6300,8 +6405,6 @@ namespace WindowsFormsApplication1
                                     else if (rawDisplay)
                                     {
                                         int rawEpoch = displayEpoch;
-                                        // ★第74轮：文字与本次获准上屏的帧使用同一组检测结果，避免“新文字配旧图”。
-                                        SetRawResultSnapshot(slotRender, tempout1, tempout3, myjob.runtime);
                                         // ★ 原图快速路径：UI 只换 PictureBox 的 Image，跳过 record 深拷贝与 overlay 光栅化。
                                         //   像素在检测线程自包含复制（与存图同纪律），UI 不碰 VisionPro COM。
                                         Bitmap rawCopy = null;
@@ -6382,9 +6485,8 @@ namespace WindowsFormsApplication1
                                         }
                                         else
                                         {
-                                            // 取图/输入失败：没有本帧图像，保留上一帧画面，但结果文字必须更新为本帧 NG/失败。
+                                            // 取图/输入失败：没有本帧图像，保留上一帧画面；结果文字已在结果确定处独立刷新。
                                             Volatile.Write(ref _renderBusy[slotRender], 0);
-                                            UpdateRawResultText(slotRender, tempout1, tempout3, myjob.runtime, false);
                                         }
                                     }
                                     else
@@ -6415,6 +6517,17 @@ namespace WindowsFormsApplication1
                                             _logger.WriteLog("相机" + (slotRender + 1) + " 渲染记录创建/投递失败: " + exRender.Message);
                                         }
                                     }
+                                    }
+                                    catch (Exception exDispatch)
+                                    {
+                                        Volatile.Write(ref _renderBusy[slotRender], 0);
+                                        try
+                                        {
+                                            _logger.WriteLog("相机" + (slotRender + 1) + " 显示调度异常（检测结果不受影响）: " + exDispatch.Message);
+                                        }
+                                        catch { }
+                                    }
+                                }
                                 }
                                 }
                             }
@@ -6892,29 +7005,29 @@ namespace WindowsFormsApplication1
                             try
                             {
                                 label14.Text = frm3.monitor;
-                                label15.Text = _jobs.myjob1.time.ToString("F2");
-                                label24.Text = _jobs.myjob2.time.ToString("F2");
-                                label31.Text = _jobs.myjob3.time.ToString("F2");
-                                label39.Text = _jobs.myjob4.time.ToString("F2");
-                                label8.Text = _jobs.myjob1.runtime.ToString("F2");
-                                label19.Text = _jobs.myjob2.runtime.ToString("F2");
-                                label30.Text = _jobs.myjob3.runtime.ToString("F2");
-                                label29.Text = _jobs.myjob4.runtime.ToString("F2");
-                                label128.Text = _jobs.myjob5.runtime.ToString("F2");
-                                label129.Text = _jobs.myjob6.runtime.ToString("F2");
-                                label132.Text = _jobs.myjob7.runtime.ToString("F2");
-                                label131.Text = _jobs.myjob8.runtime.ToString("F2");
-                                label130.Text = _jobs.myjob9.runtime.ToString("F2");
-                                label232.Text = _jobs.myjob10.runtime.ToString("F2");
-                                label233.Text = _jobs.myjob11.runtime.ToString("F2");
-                                label234.Text = _jobs.myjob12.runtime.ToString("F2");
-                                // 更新监控画面总耗时标签
+                                // ★第86轮：耗时统一显示“拍照触发→出结果”的端到端耗时(latencyMs)，不再显示仅工具块算法耗时(runtime)。
+                                label15.Text = _jobs.myjob1.latencyMs.ToString("F2");
+                                label24.Text = _jobs.myjob2.latencyMs.ToString("F2");
+                                label31.Text = _jobs.myjob3.latencyMs.ToString("F2");
+                                label39.Text = _jobs.myjob4.latencyMs.ToString("F2");
+                                label8.Text = _jobs.myjob1.latencyMs.ToString("F2");
+                                label19.Text = _jobs.myjob2.latencyMs.ToString("F2");
+                                label30.Text = _jobs.myjob3.latencyMs.ToString("F2");
+                                label29.Text = _jobs.myjob4.latencyMs.ToString("F2");
+                                label128.Text = _jobs.myjob5.latencyMs.ToString("F2");
+                                label129.Text = _jobs.myjob6.latencyMs.ToString("F2");
+                                label132.Text = _jobs.myjob7.latencyMs.ToString("F2");
+                                label131.Text = _jobs.myjob8.latencyMs.ToString("F2");
+                                label130.Text = _jobs.myjob9.latencyMs.ToString("F2");
+                                label232.Text = _jobs.myjob10.latencyMs.ToString("F2");
+                                label233.Text = _jobs.myjob11.latencyMs.ToString("F2");
+                                label234.Text = _jobs.myjob12.latencyMs.ToString("F2");
+                                // 更新监控画面总耗时标签（同为端到端耗时，取整毫秒）
                                 for (int _ti = 0; _ti < 12; _ti++)
                                 {
                                     if (monitorTotalTimeLabels != null && monitorTotalTimeLabels[_ti] != null)
                                     {
-                                        long t = 0;
-                                        t = _jobs.Myjobs[_ti].time;
+                                        long t = _jobs.Myjobs[_ti].time;
                                         monitorTotalTimeLabels[_ti].Text = "总:" + t.ToString() + "ms";
                                     }
                                 }
@@ -14721,8 +14834,13 @@ namespace WindowsFormsApplication1
             bool counted = false;
             bool frameQueued = false;
             Bitmap owned = null;
+            // ★第86轮：本帧回帧时刻/曝光随帧携带，替代多帧排队时会被下一帧覆盖的 job.timewatch/cameraAcqTicks。
+            long callbackTimestamp = 0;
+            float callbackExposureUs = 0f;
             try
             {
+                callbackTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+                callbackExposureUs = pFrameInfo.fExposureTime;
                 // 2026-09-06：更新帧信息，供相机设置页手动保存按钮使用
                 m_stFrameInfo[nIndex] = pFrameInfo;
 
@@ -14799,12 +14917,10 @@ namespace WindowsFormsApplication1
                     return;
                 }
 
-                _jobs.Myjobs[nIndex].cameraAcqTicks = pFrameInfo.fExposureTime;
-                if (_jobs.Myjobs[nIndex].timewatch == null)
-                    _jobs.Myjobs[nIndex].timewatch = new Stopwatch();
-                _jobs.Myjobs[nIndex].timewatch.Restart();
+                // ★第86轮：耗时已改为随帧携带 callbackTimestamp/exposureUs 计算（见 InspectionFrame），
+                //   不再向共享的 Myjob.cameraAcqTicks/timewatch 写入，避免下一帧回调覆盖上一帧的在途数据。
                 _jobs.Myjobs[nIndex].jieshouZifu = "null";
-                EnqueueInspectFrame(nIndex, owned, trigger);
+                EnqueueInspectFrame(nIndex, owned, trigger, callbackTimestamp, callbackExposureUs);
                 frameQueued = true;
             }
             catch (Exception ex)
@@ -14821,7 +14937,7 @@ namespace WindowsFormsApplication1
                     {
                         _frameAcct.Note(nIndex, FrameAccounting.Reason.AcquireFailed);
                         owned?.Dispose();
-                        EnqueueInspectFrame(nIndex, null, trigger);
+                        EnqueueInspectFrame(nIndex, null, trigger, callbackTimestamp, callbackExposureUs);
                     }
                     else
                     {

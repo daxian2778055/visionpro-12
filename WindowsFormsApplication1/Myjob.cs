@@ -57,6 +57,9 @@ public class Myjob
         public int ok1;
         public int ng1;
         public double runtime;
+        /// <summary>★第86轮：本帧“拍照触发→出结果”端到端耗时(ms)。
+        /// 软件/通讯触发从触发登记时刻算起；硬件触发/连续运行从回帧时刻加曝光时间算起；离线回图从检测入口算起。</summary>
+        public double latencyMs;
         public int runcishu;
         public int en;
         public string triggerMode;
@@ -92,6 +95,8 @@ public class Myjob
         //   就可能被下拉框初始化触发，null 直接 NRE。
         public string state = "";
         public Stopwatch timewatch;
+        /// <summary>★第86轮：本帧“拍照触发→出结果”端到端耗时的整型毫秒值（= Math.Round(latencyMs)），
+        /// 用于监控超时判定(jiankongshijian)与“总:xxms”标签；精确小数见 latencyMs。</summary>
         public long time;
         public bool roi;
         public int changdu;
@@ -104,7 +109,8 @@ public class Myjob
         public bool zidongbaoguang = false;
         public float baoguang = 0;
         /// <summary>
-        /// 每帧相机采集耗时（包括曝光+读出+传输，微秒），从 pFrameInfo.fExposureTime 获取
+        /// 每帧相机采集耗时（微秒）。★第86轮起回调不再写入该共享字段，端到端耗时随帧携带
+        /// （InspectionFrame.CallbackTimestamp/ExposureUs）计算；字段仅保留兼容旧引用。
         /// </summary>
         public float cameraAcqTicks = 0;
 

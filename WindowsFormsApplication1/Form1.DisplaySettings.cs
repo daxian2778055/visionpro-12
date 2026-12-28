@@ -1853,7 +1853,8 @@ namespace WindowsFormsApplication1
         private readonly Size[] _rawPreviewSize = new Size[12];
         private readonly bool[] _rawFirstFrameLogged = new bool[12];
         private readonly int[] _rawLastEnqueueTick = new int[12];
-        private readonly int[] _rawLastTextTick = new int[12];
+        // ★第86轮：原图结果文字 UI 刷新在途标志（每路至多1个BeginInvoke在途，最新快照覆盖，不按时间节流）。
+        private readonly int[] _rawTextRefreshPending = new int[12];
         private readonly bool[] _rawFallbackActive = new bool[12];
         private readonly bool[] _rawHasFrame = new bool[12];
         // ch:第79轮：原图模式跳过了每帧 CreateLastRunRecord；切回结果时若没有新检测，ActiveX 里可能
@@ -1965,8 +1966,9 @@ namespace WindowsFormsApplication1
             return !IsRoiInteractionActive(slot);
         }
 
-        /// <summary>检测线程写入本帧结果快照；字符串赋值为原子引用，UI 只读取不可变文本。</summary>
-        private void SetRawResultSnapshot(int slot, string output1, string output3, double runtimeMs)
+        /// <summary>检测线程写入本帧结果快照；字符串赋值为原子引用，UI 只读取不可变文本。
+        /// ★第86轮：耗时改为端到端“拍照触发→出结果”(latencyMs)，不再是仅算法 RunStatus.ProcessingTime。</summary>
+        private void SetRawResultSnapshot(int slot, string output1, string output3, double latencyMs)
         {
             if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return;
             string result = output3;
@@ -1974,7 +1976,7 @@ namespace WindowsFormsApplication1
             if (string.IsNullOrWhiteSpace(result) || result == "空") result = "--";
             result = result.Trim();
             _rawResultText[slot] = "相机" + (slot + 1) + "    " + result
-                + "    " + string.Format(CultureInfo.InvariantCulture, "{0:0.#} ms", runtimeMs);
+                + "    " + string.Format(CultureInfo.InvariantCulture, "{0:0.0} ms", latencyMs);
             string upper = result.ToUpperInvariant();
             Color color;
             if (upper == "ACCEPT" || upper == "OK")
@@ -2202,44 +2204,44 @@ namespace WindowsFormsApplication1
             }
         }
 
-        /// <summary>第78轮：结果文字刷新与图像帧节流解耦。图像 10fps，文字最多 5fps；
-        /// 即使本帧图像因节拍被跳过，检测结果也不会一直停留在上一次上屏的文本。
-        /// 只有原图宿主已有图时才刷新，避免 VisionPro 模式/首帧未到时在后台创建控件。</summary>
-        private void UpdateRawResultText(int slot, string output1, string output3, double runtimeMs, bool force)
+        /// <summary>★第86轮：原图模式结果/耗时文字刷新彻底与图片渲染解耦。
+        /// 每个检测结果都更新快照，并按“每路至多1个UI刷新委托在途”合并投递（UI取走时先清标志再读最新快照），
+        /// 不再按200ms/5fps限流，也不依赖图片是否获准渲染/_renderBusy/原图10fps节拍。</summary>
+        private void UpdateRawResultText(int slot, string output1, string output3, double latencyMs)
         {
             if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return;
             // 先保存结果：首帧 ShowRawFrame 可能晚于检测结束才执行，上屏时直接读这份最新文本。
-            SetRawResultSnapshot(slot, output1, output3, runtimeMs);
-            if (!Volatile.Read(ref _rawHasFrame[slot])) return;
-            if (!force && unchecked(Environment.TickCount - _rawLastTextTick[slot]) < 200) return;
-            _rawLastTextTick[slot] = Environment.TickCount;
+            SetRawResultSnapshot(slot, output1, output3, latencyMs);
             if (IsDisposed || Disposing || !IsHandleCreated) return;
-            try
-            {
-                if (InvokeRequired)
-                    BeginInvoke(new Action<int>(RefreshRawResultLabel), slot);
-                else
-                    RefreshRawResultLabel(slot);
-            }
-            catch { }
+            // 已有在途刷新则只需覆盖快照，由在途委托读取最新值（latest-wins），避免消息队列积压。
+            if (System.Threading.Interlocked.Exchange(ref _rawTextRefreshPending[slot], 1) != 0) return;
+            if (!TryBeginInvoke(() => RefreshRawResultLabel(slot)))
+                Volatile.Write(ref _rawTextRefreshPending[slot], 0);
         }
 
         private void RefreshRawResultLabel(int slot)
         {
+            // 先清在途标志再读最新快照：读取期间新到结果会立刻再安排一次刷新，不会丢最新文本。
+            if (slot >= 0 && slot < 12)
+                Volatile.Write(ref _rawTextRefreshPending[slot], 0);
             if (slot < 0 || slot >= 12) return;
             var label = _rawResultLabel[slot];
             if (label == null || label.IsDisposed) return;
             string text = _rawResultText[slot];
-            if (!string.IsNullOrEmpty(text)) label.Text = text;
-            label.ForeColor = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
+            if (!string.IsNullOrEmpty(text) && !string.Equals(label.Text, text)) label.Text = text;
+            Color color = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
+            if (label.ForeColor.ToArgb() != color.ToArgb()) label.ForeColor = color;
         }
 
         /// <summary>第78轮：在 block.Run() 之前把本帧原图投递到 UI。
         /// 返回 true 表示“本帧原图已处理”（未到节拍/上一帧仍在显示/已成功投递），
-        /// 调用方据此跳过检测后的第二次取图；返回 false 表示预览生成失败，保留检测后 record 兜底。</summary>
-        private bool TryQueueRawPreviewBeforeRun(int slot, Bitmap source, CogToolBlock block)
+        /// 调用方据此跳过检测后的第二次取图；返回 false 表示预览生成失败或投递失败，保留检测后 record 兜底。
+        /// ★第86轮：检测线程关键路径保护——只接受已就绪的在线源位图（不再为无源帧在 Run 前做 ToBitmap 全图转换），
+        /// 且投递失败返回 false 让检测后路径兜底，绝不让“第一张图要等整套工具跑完”以外的问题影响检测。</summary>
+        private bool TryQueueRawPreviewBeforeRun(int slot, Bitmap source)
         {
             if (slot < 0 || slot >= 12 || !IsRawDisplayActive(slot)) return false;
+            if (source == null) return false;
             int epoch = CaptureDisplayEpoch(slot);
             int now = Environment.TickCount;
             if (_rawLastEnqueueTick[slot] != 0
@@ -2252,26 +2254,6 @@ namespace WindowsFormsApplication1
             Bitmap preview = BuildRawPreviewBitmap(slot, source);
             if (preview == null)
             {
-                // 离线 JPG/PNG 可能是 32bpp 等格式：从刚写入 block 的 Input 转一次。
-                try
-                {
-                    if (block != null && block.Inputs.Contains("Input")
-                        && block.Inputs["Input"].Value is ICogImage inputImage)
-                    {
-                        using (Bitmap inputBitmap = inputImage.ToBitmap())
-                            preview = BuildRawPreviewBitmap(slot, inputBitmap);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
-                        "raw-pre-run-input-" + slot,
-                        m => _logger.WriteLog(m),
-                        "相机" + (slot + 1) + " 检测前原图转换失败: " + ex.Message, 10000);
-                }
-            }
-            if (preview == null)
-            {
                 Volatile.Write(ref _renderBusy[slot], 0);
                 return false;
             }
@@ -2279,6 +2261,7 @@ namespace WindowsFormsApplication1
             {
                 preview.Dispose();
                 Volatile.Write(ref _renderBusy[slot], 0);
+                return false;
             }
             return true;
         }
@@ -2590,7 +2573,7 @@ namespace WindowsFormsApplication1
                 _rawFallbackActive[i] = false;
                 _rawResultText[i] = null;
                 _rawLastEnqueueTick[i] = 0;
-                _rawLastTextTick[i] = 0;
+                System.Threading.Volatile.Write(ref _rawTextRefreshPending[i], 0);
                 _rawSrcRowBuffers[i] = null;
                 _rawDstBuffers[i] = null;
                 var pb = _rawBox[i];
