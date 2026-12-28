@@ -50,24 +50,37 @@ namespace WindowsFormsApplication1.Core.Threading
             _worker.Start();
         }
 
-        /// <summary>入队。队列满时丢最旧再入队（不阻塞调用线程）；已释放则直接忽略（不抛异常）。</summary>
+        /// <summary>入队。队列满时丢最旧再入队（不阻塞调用线程）；已释放则直接忽略（不抛异常）。
+        /// ★第91轮：满员分支循环重试——原实现在 TryTake 失败（worker 恰好排空）或二次 TryAdd
+        /// 被另一生产者抢走槽位时，本次任务既没入队也没计数/日志（静默丢失）。现保证每次真正
+        /// TryTake 掉旧任务才计一次丢弃，并循环尝试入队；极端争用耗尽重试时同样明确计数告警。</summary>
         public void Enqueue(Action work)
         {
             if (work == null || _disposed || _enqueueFailed) return;
             try
             {
-                if (_queue.TryAdd(work)) return;
-                // ★C：满 → 丢最旧。会静默丢任务（IO 脉冲可漏一帧），但必须留下痕迹供现场排查。
-                Action oldest;
-                if (_queue.TryTake(out oldest, 0))
+                for (int attempt = 0; attempt < 32; attempt++)
                 {
-                    long dropped = Interlocked.Increment(ref _droppedCount);
-                    // ★第90轮 P1-2：满员丢弃必须带累计计数与类别；结果队列/关键任务加【严重】标识便于现场检索。
-                    string level = _criticalOnFull ? "【严重】" : "";
-                    RateLimitedLog.ThrottledMessage("[CamWork-drop-" + _name + "] 队列满，丢最旧(含本次入队前 1 条)任务",
-                        _logSink, level + "[CamWork-" + _name + "]" + _taskKind + "队列满，丢最旧任务（累计丢弃" + dropped + "条）", 5000);
-                    _queue.TryAdd(work);
+                    if (_queue.TryAdd(work)) return;
+                    Action oldest;
+                    if (_queue.TryTake(out oldest, 0))
+                    {
+                        long dropped = Interlocked.Increment(ref _droppedCount);
+                        // ★第90轮 P1-2：满员丢弃必须带累计计数与类别；结果队列/关键任务加【严重】标识便于现场检索。
+                        string level = _criticalOnFull ? "【严重】" : "";
+                        RateLimitedLog.ThrottledMessage("[CamWork-drop-" + _name + "] 队列满，丢最旧(含本次入队前 1 条)任务",
+                            _logSink, level + "[CamWork-" + _name + "]" + _taskKind + "队列满，丢最旧任务（累计丢弃" + dropped + "条）", 5000);
+                        continue;
+                    }
+                    // TryAdd 失败但 TryTake 无项可取：可能 worker 恰好排空，或被 CompleteAdding。
+                    // 让出一次时间片后重试；若已停止入队，下一轮 TryAdd 会抛 InvalidOperationException 被捕获。
+                    Thread.Yield();
                 }
+                // 极端高争用（32 次循环仍未入队）：明确计一次丢弃并告警，避免静默丢失。
+                long droppedFinal = Interlocked.Increment(ref _droppedCount);
+                string levelFinal = _criticalOnFull ? "【严重】" : "";
+                RateLimitedLog.ThrottledMessage("[CamWork-dropfail-" + _name + "] 队列持续满/争用，任务未能入队",
+                    _logSink, levelFinal + "[CamWork-" + _name + "]" + _taskKind + "队列持续满/争用，任务未能入队（累计丢弃" + droppedFinal + "条）", 5000);
             }
             catch (InvalidOperationException)
             {

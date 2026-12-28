@@ -48,8 +48,8 @@ namespace WindowsFormsApplication1
         /// <summary>建链超时（毫秒）。默认 3000，防止不可达/半开网关时同步阻塞卡死调用线程。</summary>
         public int ConnectTimeOutMs { get; set; } = 3000;
 
-        /// <summary>★第90轮 P1-2：读写超时（毫秒）。默认 2000，防止 PLC 断链/半开连接时读写无限期挂起拖死输出队列。</summary>
-        public int ReceiveTimeOutMs { get; set; } = 2000;
+        /// <summary>★第90轮 P1-2 / ★第91轮：读写超时（毫秒），code.ini [Comm] ReceiveTimeOutMs 可配（默认 2000）。</summary>
+        public int ReceiveTimeOutMs { get; set; } = CommLinkTimeoutConfig.ReceiveTimeOutMs;
 
         // ★A1 修复：以 ConnectServer 的真实结果为准（旧实现 "Client != null" 会把建链失败误判为已连接）。
         private volatile bool _connected;

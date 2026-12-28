@@ -84,6 +84,9 @@
     <!-- SaveDirectoryIndex：★第90轮 P1-3 存图目录内存索引（惰性全量扫描一次 + 队尾追加/队头淘汰），
          纯 BCL、零 Cognex 依赖，替换每张图的全目录枚举与逐文件取时间 -->
     <Compile Include="..\WindowsFormsApplication1\Core\Storage\SaveDirectoryIndex.cs" Link="Linked\SaveDirectoryIndex.cs" />
+    <Compile Include="..\WindowsFormsApplication1\Core\Threading\RetriggerableIoPulse.cs" Link="Linked\RetriggerableIoPulse.cs" />
+    <!-- CommLinkTimeoutConfig：★第91轮 PLC/串口链路读写超时配置读取（ModbusTcpLink/FinsLink 依赖） -->
+    <Compile Include="..\WindowsFormsApplication1\Services\CommLinkTimeoutConfig.cs" Link="Linked\CommLinkTimeoutConfig.cs" />
 
     <!-- ★ch:CRC-16：Modbus.cs 整文件链接，用独立教科书参考实现交叉验证 GetCRC16（不改写生产、不复制实现） -->
     <Compile Include="..\WindowsFormsApplication1\Modbus.cs" Link="Linked\Modbus.cs" />

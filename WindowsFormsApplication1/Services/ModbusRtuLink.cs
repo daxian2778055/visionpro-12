@@ -53,6 +53,9 @@ namespace WindowsFormsApplication1
         /// <summary>底层客户端（收口为属性，原窗体 busRtuClient 字段经代理访问）。</summary>
         public ModbusRtu Client { get; set; }
 
+        /// <summary>★第91轮：串口读写超时（毫秒），code.ini [Comm] ReceiveTimeOutMs 可配（默认 2000）。</summary>
+        public int ReceiveTimeOutMs { get; set; } = CommLinkTimeoutConfig.ReceiveTimeOutMs;
+
         // ★P6：串口无法实时探活，但至少要反映"已成功打开过且未断开"。
         // 旧实现 "Client != null" 在 Close() 之后仍返回 true（Connect 是 Open() 成功后才赋 Client，
         // 所以并不存在"建链失败被误判为已连接"的问题，只是断开后状态不更新）。
@@ -105,7 +108,13 @@ namespace WindowsFormsApplication1
                     sp.Parity = ParityName == "Odd" ? System.IO.Ports.Parity.Odd
                               : (ParityName == "Even" ? System.IO.Ports.Parity.Even
                                                       : System.IO.Ports.Parity.None);
+                    // ★第91轮：显式串口读写超时——原实现 WriteTimeout 默认 -1 无限阻塞，
+                    //   硬件流控/USB 串口卡死时会把结果 worker 永久挂住。
+                    sp.ReadTimeout = ReceiveTimeOutMs;
+                    sp.WriteTimeout = ReceiveTimeOutMs;
                 });
+                // Hsl 串口层读超时同步显式设置
+                rtu.ReceiveTimeout = ReceiveTimeOutMs;
                 rtu.Open();
                 Client = rtu;
                 _connected = true;

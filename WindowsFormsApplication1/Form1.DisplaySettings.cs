@@ -1443,11 +1443,10 @@ namespace WindowsFormsApplication1
         //   首次访问目录惰性扫描一次，之后只在队尾追加/队头淘汰；跨日由 Form1 统一 Clear。
         private readonly SaveDirectoryIndex _saveDirIndex = new SaveDirectoryIndex();
 
-        private void cuntu_fangfa(CogImageFileBMP cogbmp, int JobNumber, string Jobpath, string cuowuma,
+        private void cuntu_fangfa(int JobNumber, string Jobpath, string cuowuma,
             string temptime, ICogImage cogimage, bool unlimited, string dayFolder)
         {
-            // 2026-09-06：cogbmp 是 myjob.Cogbmp 共享实例，多帧 Task 并发会 Open/Append/Close 冲突。
-            // 改为每次调用新建本地 writer，避免写方竞争。保留参数以兼容旧调用点。
+            // 2026-09-06：写盘统一使用本地新建 CogImageFileBMP（原共享 myjob.Cogbmp 并发 Open/Append 冲突）。
             string dir = Jobpath + dayFolder;
             try
             {
@@ -1470,12 +1469,15 @@ namespace WindowsFormsApplication1
                     if (victim != null)
                     {
                         try { File.Delete(victim); }
-                        catch
+                        catch (Exception exDel)
                         {
-                            // 删除失败（占用/无权限）：索引里已移除该条目，必须失效重扫，
-                            // 否则下次计数偏小；异常继续上抛走统一的存图失败告警。
+                            // ★第91轮：最旧图被看图软件占用删不掉时，只记限流日志并跳过淘汰继续写新图，
+                            //   不能因旧图锁定就拒绝保存本张新图；索引失效，下次重扫仍会看到该文件。
+                            WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                                "save-del-victim-" + dir, m => _logger.WriteLog(m),
+                                "存图：最旧图删除失败（可能被占用），本次跳过淘汰继续写新图: " + victim
+                                    + " " + exDel.Message, 10000);
                             _saveDirIndex.Invalidate(dir);
-                            throw;
                         }
                     }
                 }
@@ -1515,13 +1517,16 @@ namespace WindowsFormsApplication1
         //   与转盘夹具号快照（UI/检测线程通过 Volatile 读写，UI 仅异步回显控件）。
         private readonly string[] _exposureTextSnapshot = new string[12];
         private int _zhuanpanJiajuValue = 1;
+        /// <summary>★第91轮：检测线程异步回写 numericUpDown3 时置位，ValueChanged 不得把新快照倒灌回旧值
+        /// （连续帧快于 UI 回显时会出现夹具号 2,3,2,3 非单调）。仅 UI 线程读写。</summary>
+        private bool _zhuanpanEchoFromDetection;
         private void numericUpDown3_ValueChanged(object sender, EventArgs e)
         {
             try
             {
-                // UI 线程自己改值（含检测线程通过 SafeBeginInvoke 回写）时同步快照；
-                // 检测线程已在置快照后异步回写控件，这里重复赋同值无副作用。
-                _zhuanpanJiajuValue = decimal.ToInt32(numericUpDown3.Value);
+                // 只有用户手动改控件才反向同步快照；检测线程回显旧值时忽略，防止覆盖更新的夹具号。
+                if (!_zhuanpanEchoFromDetection)
+                    _zhuanpanJiajuValue = decimal.ToInt32(numericUpDown3.Value);
                 if (_jobs.yunxing == false)
                     _jobs.myjob1.block.Inputs["jiajuhao"].Value = numericUpDown3.Value;
             }
@@ -2244,6 +2249,9 @@ namespace WindowsFormsApplication1
                 if (Volatile.Read(ref _rawTextDirty[slot]) == 0) continue;
                 int last = _rawLastLabelRefreshTick[slot];
                 if (last != 0 && unchecked(now - last) < 100) continue;   // 留脏，下一个 UI 周期再刷
+                // ★第91轮：标签隐藏时不清脏标记也不更新时间戳，恢复可见后的首个周期会补刷最新快照。
+                var label = _rawResultLabel[slot];
+                if (label == null || label.IsDisposed || !label.Visible) continue;
                 Volatile.Write(ref _rawTextDirty[slot], 0);
                 _rawLastLabelRefreshTick[slot] = now;
                 RefreshRawResultLabel(slot);
@@ -2601,6 +2609,7 @@ namespace WindowsFormsApplication1
                 _rawFallbackActive[i] = false;
                 _rawResultText[i] = null;
                 _rawLastEnqueueTick[i] = 0;
+                _rawLastLabelRefreshTick[i] = 0;   // ★第91轮：切方案清刷新节拍，避免新方案首标签被旧节拍延迟
                 System.Threading.Volatile.Write(ref _rawTextDirty[i], 0);
                 _rawSrcRowBuffers[i] = null;
                 _rawDstBuffers[i] = null;

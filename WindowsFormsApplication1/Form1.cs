@@ -150,16 +150,13 @@ namespace WindowsFormsApplication1
         bool[] m_bSaveImg = new bool[12];    // ch:保存图片标志位 | en:Save Image Flag Bit
         IntPtr[] m_hDisplayHandle = new IntPtr[12];
         private readonly LoggingService _logger = AppHost.Services.Resolve<LoggingService>();
-        // ★P2-1：每路相机输出/统计的有界任务队列（每路容量 4，满则丢最旧）。
-        // 替代 getrecord 里每帧 4 处无条件 Task.Run，避免 12 路 × 高帧率时线程池任务堆积；
-        // 慢 PLC/慢操作只拖自己那一路，不影响其它路。队列线程为后台线程，进程退出自然回收；
-        // SafeCleanupBeforeDispose 里主动 Dispose 保证退出路径无残留。
-        private volatile CameraWorkQueue[] _cameraOutWork;   // ★ volatile：惰性初始化发布后保证其它线程立即可见完整数组
+        // ★第91轮：IO 输出改为每路“可重触发单稳态”脉冲控制器（同极性保持期内续期不拉低，
+        //   极性变化先断后通，停止/切型/退出立即复位），不再走容量 4、满丢最旧、每帧 Sleep 的 IO 队列。
+        //   volatile：惰性初始化发布后保证其它线程立即可见完整数组。
+        private volatile RetriggerableIoPulse[] _cameraIoPulses;
         // ★F9 修复（2026-09-20）：结果回写专用队列——原实现把"结果回写"与"可丢弃的 IO 脉冲/TCP串口输出"
-        //   混投同一个容量 4、满时丢旧的 _cameraOutWork（4668/4702 注释自称"不涉及可丢弃策略"，
-        //   但实际用的就是那条会丢的队列）；节拍较快时（每帧含 IO 脉冲 Sleep(timespace)≈100ms 的任务）
-        //   队列满 → PLC 结果回写被丢弃（统计计数不受影响，但 PLC 漏收该帧结果，可能误判）。
-        //   独立队列容量 64（任务仅通信写、耗时短，几乎不会满）；IO 脉冲仍走 _cameraOutWork（可丢弃语义不变）。
+        //   混投同一个容量 4 队列；节拍较快时 PLC 结果回写被丢弃。
+        //   独立队列容量 128（★第90轮扩容；任务仅通信写、耗时短；满员仍丢最旧并打【严重】累计告警，见 CameraWorkQueue）。
         private volatile CameraWorkQueue[] _cameraResultWork;
         private static readonly object _camWorkLock = new object();
         // ★P2-2：丢帧数缓存 + 后台采样。GetLostFrame 的 P/Invoke（MV_CC_GetAllMatchInfo_NET + AllocHGlobal）
@@ -167,29 +164,35 @@ namespace WindowsFormsApplication1
         // （~105ms）采一次写 _lostFrameCache；UI 线程只读缓存字符串赋 label，不再每圈 12 次 P/Invoke。
         private readonly string[] _lostFrameCache = new[] { "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0" };
         private int _lostFrameSampleCounter;
-        /// <summary>★P2-1：惰性初始化 12 路相机输出队列（lock 双重检查，多线程首调安全）。</summary>
+        /// <summary>★P2-1：惰性初始化 12 路相机输出设施（lock 双重检查，多线程首调安全）。</summary>
         private void EnsureCameraOutWork()
         {
-            if (_cameraOutWork != null) return;
+            if (_cameraIoPulses != null) return;
             lock (_camWorkLock)
             {
-                if (_cameraOutWork != null) return;
+                if (_cameraIoPulses != null) return;
                 // ★ 竞态修复：先在局部数组里填满元素，再一次性发布给 volatile 字段。
                 //   原实现先发布空数组、后逐个填元素——并发首帧可能在元素仍为 null 时读到数组，
                 //   该帧输出/统计/存图整体丢失。
-                var arr = new CameraWorkQueue[12];
-                var arrRes = new CameraWorkQueue[12];   // ★F9：结果回写专用（容量 64，不丢结果）
+                var arrPulse = new RetriggerableIoPulse[12];
+                var arrRes = new CameraWorkQueue[12];   // ★F9：结果回写专用（★第90轮扩容至 128；满员丢最旧并打【严重】累计告警）
                 for (int i = 0; i < 12; i++)
                 {
+                    int io = i + 1;
+                    arrPulse[i] = new RetriggerableIoPulse(
+                        "cam" + io,
+                        () => System.Threading.Volatile.Read(ref _executionEpoch),
+                        high => _jobs.SetOk(io, high ? 1 : -1),
+                        high => _jobs.SetNg(io, high ? 1 : -1),
+                        m => _logger.WriteLog(m));
                     // ★fix③：注入日志落点（写 LoggingService），任务失败经 CameraWorkQueue.WorkerLoop 用 RateLimitedLog 限流记录，不再空 catch 吞
-                    // ★第90轮 P1-2：IO 脉冲/结果回写分开标识；结果队列扩容到 128 且满员打【严重】告警并累计计数
-                    arr[i] = new CameraWorkQueue("cam" + (i + 1), 4, m => _logger.WriteLog(m), false, "IO脉冲");
-                    arrRes[i] = new CameraWorkQueue("res" + (i + 1), 128, m => _logger.WriteLog(m), true, "结果回写");
+                    // ★第90轮 P1-2：结果队列扩容到 128 且满员打【严重】告警并累计计数
+                    arrRes[i] = new CameraWorkQueue("res" + io, 128, m => _logger.WriteLog(m), true, "结果回写");
                 }
-                // ★N8：先发布结果队列、再发布哨兵 _cameraOutWork——锁外快判（EnsureCameraOutWork 首行）只看
-                //   _cameraOutWork，原顺序下并发线程可能在其已非空、_cameraResultWork 仍为 null 时直接 return → 首帧 NRE。
+                // ★N8：先发布结果队列、再发布哨兵 _cameraIoPulses——锁外快判（EnsureCameraOutWork 首行）只看
+                //   _cameraIoPulses，原顺序下并发线程可能在其已非空、_cameraResultWork 仍为 null 时直接 return → 首帧 NRE。
                 _cameraResultWork = arrRes;
-                _cameraOutWork = arr;
+                _cameraIoPulses = arrPulse;
             }
         }
         public double jiankongshijian;
@@ -206,9 +209,37 @@ namespace WindowsFormsApplication1
         //   PendingCameraTriggers 满员后不驱逐在途记录（保证「记录-图像」配对），
         //   若相机「命令返回成功却一直不回帧」且未触发设备级重连，pending 会占满并持续拒绝新触发。
         //   这里做超时监测：超时则 停采 → 清 pending → 重建取流，让配对整条链路归零。
-        // ★第90轮 P2：阈值改 code.ini 可配（[Watchdog] TriggerTimeoutMs，默认 3000），
-        //   且加载后按最长曝光联动下限（曝光毫秒数 + 安全余量），避免长曝光被误判为回帧超时。
+        // ★第90轮 P2：阈值改 code.ini 可配（[Watchdog] TriggerTimeoutMs，默认 3000）；
+        // ★第91轮：基础值 + 当前最长曝光联动下限在判定时动态计算（见 EffectiveTriggerFrameTimeoutMs）。
         private int _triggerFrameTimeoutMs = 3000;
+
+        /// <summary>★第91轮：按 UI 线程维护的曝光文本快照计算动态曝光下限（微秒→毫秒+2000ms 余量）。</summary>
+        private int ComputeExposureFloorMs()
+        {
+            long maxExposureUs = 0;
+            var snap = _exposureTextSnapshot;
+            if (snap != null)
+            {
+                for (int i = 0; i < snap.Length && i < 12; i++)
+                {
+                    string s = snap[i];
+                    long v;
+                    if (!string.IsNullOrEmpty(s) && long.TryParse(s.Trim(), out v) && v > maxExposureUs)
+                        maxExposureUs = v;
+                }
+            }
+            return (int)Math.Min(300000L, maxExposureUs / 1000L + 2000L);
+        }
+
+        private int EffectiveTriggerFrameTimeoutMs
+        {
+            get { return Math.Max(_triggerFrameTimeoutMs, ComputeExposureFloorMs()); }
+        }
+
+        private int EffectiveContFrameStallTimeoutMs
+        {
+            get { return Math.Max(_contFrameStallTimeoutMs, ComputeExposureFloorMs() + 3000); }
+        }
         private readonly int[] _triggerRecovering = new int[12];
         // ★ 2026-09-13：采集恢复未完成标志。独立于 pending 与设备在线状态：
         //   清 pending 后若重建取流失败，pending 已空、设备仍在线，原逻辑不会再重试；
@@ -331,28 +362,20 @@ namespace WindowsFormsApplication1
             // ★第89轮 P0-2：通讯触发总门（切型/暂停/未运行一律不收），注入 JobService。
             _jobs.CommTriggerGateClosed = () => _switchingScheme || _inspectionLifecycle.IsPaused || !_jobs.yunxing;
             _config.ReadINIFile(AppDomain.CurrentDomain.BaseDirectory + "//code.ini");
-            // ★第90轮 P2：看门狗阈值可配置 + 与最长曝光联动下行保护。
-            //   曝光单位为微秒；下限 = 最长曝光毫秒数 + 2000ms 余量，防止长曝光现场被误判成“不回帧/取流停摆”。
+            // ★第90轮 P2 / ★第91轮：看门狗阈值配置只存基础值；与当前最长曝光的联动下限在每次判定时
+            //   动态计算（EffectiveTriggerFrameTimeoutMs / EffectiveContFrameStallTimeoutMs），
+            //   运行中修改曝光文本框即刻生效，无需重启。
             {
-                long maxExposureUs = 0;
-                for (int _wi = 0; _wi < 12; _wi++)
-                {
-                    int _exp;
-                    if (int.TryParse(_config.ReadString("camera" + (_wi + 1), "exposure", "1000"), out _exp)
-                        && _exp > maxExposureUs)
-                        maxExposureUs = _exp;
-                }
-                int exposureFloorMs = (int)Math.Min(300000L, maxExposureUs / 1000L + 2000L);
                 string rawTriggerTimeout = _config.ReadString("Watchdog", "TriggerTimeoutMs", "3000");
                 int parsedTriggerTimeout;
                 if (int.TryParse(rawTriggerTimeout, out parsedTriggerTimeout)
                     && parsedTriggerTimeout >= 500 && parsedTriggerTimeout <= 120000)
                 {
-                    _triggerFrameTimeoutMs = Math.Max(parsedTriggerTimeout, exposureFloorMs);
+                    _triggerFrameTimeoutMs = parsedTriggerTimeout;
                 }
                 else
                 {
-                    _triggerFrameTimeoutMs = Math.Max(3000, exposureFloorMs);
+                    _triggerFrameTimeoutMs = 3000;
                     if (rawTriggerTimeout != "3000")
                         _logger.WriteLog("Watchdog TriggerTimeoutMs=\"" + rawTriggerTimeout + "\" 非法（须 500~120000 整数），已回退默认 3000ms");
                 }
@@ -361,11 +384,11 @@ namespace WindowsFormsApplication1
                 if (int.TryParse(rawContStall, out parsedContStall)
                     && parsedContStall >= 1000 && parsedContStall <= 300000)
                 {
-                    _contFrameStallTimeoutMs = Math.Max(parsedContStall, exposureFloorMs + 3000);
+                    _contFrameStallTimeoutMs = parsedContStall;
                 }
                 else
                 {
-                    _contFrameStallTimeoutMs = Math.Max(15000, exposureFloorMs + 3000);
+                    _contFrameStallTimeoutMs = 15000;
                     if (rawContStall != "15000")
                         _logger.WriteLog("Watchdog ContStallTimeoutMs=\"" + rawContStall + "\" 非法（须 1000~300000 整数），已回退默认 15000ms");
                 }
@@ -3881,6 +3904,8 @@ namespace WindowsFormsApplication1
         private static readonly object _locker_open = new object();
         // ★M12：运行按钮启动流程哨兵——连点/重入时直接忽略，防两次启动流程排队重复执行
         private static int _startFlowRunning = 0;
+        // ★第91轮 P1：启动流程进行中收到停止请求置 1；每路开流前、PrepareCameraGrab 锁内与收尾布防前检查并中止。
+        private static int _cancelRunStart = 0;
         private static readonly object _close = new object();
         // ★ 相机SDK对象串行化锁：保护 _cameraCtrl.Cameras[i] 的 Create/Open/Stop/Close/Destroy 操作
         // 原则：锁内绝不 Invoke、绝不弹 MessageBox（避免与UI线程互等死锁）
@@ -3903,6 +3928,8 @@ namespace WindowsFormsApplication1
         private bool ShouldPrepareGrabOnRun(int slot)
         {
             if (slot < 0 || slot >= 12) return false;
+            // ★第91轮 P1：启动被取消后，后续所有槽位一律不再开流，杜绝“前几路停、后几路开”的半开半停。
+            if (System.Threading.Volatile.Read(ref _cancelRunStart) != 0) return false;
             try
             {
                 if (_jobs == null || _jobs.Myjobs == null || slot >= _jobs.Myjobs.Length) return false;
@@ -3942,8 +3969,8 @@ namespace WindowsFormsApplication1
                         if (_jobs.Myjobs[i] == null) continue;
                         _jobs.Myjobs[i].yun = 0;
                         _jobs.Myjobs[i].trriger = 0;
-                        // 关相机后看门狗不得用旧恢复标志自动重建；下次运行由 PrepareCameraGrab 清人工停采标志
-                        System.Threading.Volatile.Write(ref _manualGrabStopped[i], 1);
+                        // ★第91轮 P0：关相机属于全局停止，不置 _manualGrabStopped——否则该标志会污染后续
+                        //   运行中的自动重连开流（全局停止已由 yunxing=false + yun=0 拦截看门狗）。
                         System.Threading.Volatile.Write(ref _grabRecoveryPending[i], 0);
                     }
                 }
@@ -3962,12 +3989,23 @@ namespace WindowsFormsApplication1
                 this.Invoke(new Action(() => { label133.Text = "未加载方案，请先在配置窗加载方案"; }));
                 return;
             }
+            // ★第91轮 P0：运行中重复点“运行”直接忽略——否则下面的停采意图清零会把运行中
+            //   某路的单路人工停采标志误清掉（该路会在无提示下被恢复开流）。
+            if (_jobs != null && _jobs.yunxing)
+            {
+                _logger.WriteLog("运行请求被忽略：系统已在运行中");
+                return;
+            }
             // ★M12：启动流程哨兵——上一次启动流程未结束时忽略本次点击（防连点排队重复启动）
             if (Interlocked.CompareExchange(ref _startFlowRunning, 1, 0) != 0)
             {
                 _logger.WriteLog("运行请求被忽略：上一次启动流程仍在进行");
                 return;
             }
+            // ★第91轮 P0：人工点了“运行”即取消所有单路停采意图；并清掉上次残留在途取消标志。
+            Interlocked.Exchange(ref _cancelRunStart, 0);
+            for (int _mi = 0; _mi < 12; _mi++)
+                System.Threading.Volatile.Write(ref _manualGrabStopped[_mi], 0);
             // ★ 在 UI 线程预缓存 checkedListBox 状态，避免后台线程直接访问 UI 控件
             // ★修复（回归分析 #2）：Arm 链（Task.Run 内）会读 12 路软触发勾选，先在 UI 线程发布快照。
             RefreshSoftTriggerSnapshot();
@@ -4041,7 +4079,9 @@ namespace WindowsFormsApplication1
                             button1.BackColor = UiSuccess;
                             button1.Text = "运行中";
                             button11.BackColor = Color.FromArgb(72, 82, 98);
-                            button11.Enabled = true;
+                            // ★第91轮 P1：启动流程期间禁用“停止运行”，避免点停止后又继续逐路开流；
+                            //   启动收尾 finally 会按运行态恢复可用性（成功=true / 失败/取消=false）。
+                            button11.Enabled = false;
                             // ★第89轮 P0-1：运行态禁用“关闭相机”，避免运行中拆句柄后假运行
                             try { bnClose.Enabled = false; } catch { }
                             label133.Text = "预备相机1运行";
@@ -4524,6 +4564,40 @@ namespace WindowsFormsApplication1
                         }
                         ;
                     }
+                    // ★第91轮 P1：启动循环结束、布防前检查是否已取消；取消则整体收口为停止态并直接退出，
+                    //   不得再把 yunxing 置 true / ArmCommTrigger 进入“全局运行中但前几路 yun=0”的半开半停状态。
+                    if (System.Threading.Volatile.Read(ref _cancelRunStart) != 0)
+                    {
+                        AdvanceExecutionEpoch();
+                        try { _jobs.yunxing = false; } catch { }
+                        try
+                        {
+                            int _cn = _jobs != null && _jobs.Myjobs != null ? Math.Min(12, _jobs.Myjobs.Length) : 0;
+                            for (int _ci = 0; _ci < _cn; _ci++)
+                            {
+                                if (_jobs.Myjobs[_ci] == null) continue;
+                                _jobs.Myjobs[_ci].yun = 0;
+                                _jobs.Myjobs[_ci].trriger = 0;
+                                System.Threading.Volatile.Write(ref _grabRecoveryPending[_ci], 0);
+                            }
+                        }
+                        catch { }
+                        DisarmCommTrigger();
+                        try { DrainPendingFrames(); } catch { }
+                        StopAllGrabsForRunStop();
+                        try
+                        {
+                            this.Invoke(new Action(() =>
+                            {
+                                try { button1.Text = "运行"; button1.BackColor = UiSuccess; } catch { }
+                                try { button11.BackColor = Color.Green; } catch { }
+                                try { checkedListBox1.Enabled = true; numericUpDown3.Enabled = true; } catch { }
+                                try { label133.Text = "已取消启动"; } catch { }
+                            }));
+                        }
+                        catch { }
+                        return;
+                    }
                     _jobs.yunxing = true;
                     this.Invoke(new Action(() =>
                     {
@@ -4579,6 +4653,7 @@ namespace WindowsFormsApplication1
                                     存图测试1ToolStripMenuItem_Click(null, null);
                                     checkBox70.CheckState = CheckState.Unchecked;
                                     checkBox70_CheckedChanged(null, null);
+                                    button11.Enabled = true;
                                     label133.Text = "启动运行成功";
                                 }));
                             }
@@ -4597,13 +4672,16 @@ namespace WindowsFormsApplication1
                 }
                 finally
                 {
+                    Interlocked.Exchange(ref _cancelRunStart, 0);
                     Interlocked.Exchange(ref _startFlowRunning, 0);
                     // ★第89轮 P0-1：启动流程结束（成功/失败/异常）按运行态与已开相机数刷新“关闭相机”可用性
+                    // ★第91轮 P1：停止按钮可用性同样按运行态恢复（成功=true，失败/取消/异常=false 防误点）。
                     try
                     {
                         SafeBeginInvoke(new Action(() =>
                         {
                             try { bnClose.Enabled = !_jobs.yunxing && CountOpenedCameras() > 0; } catch { }
+                            try { button11.Enabled = _jobs.yunxing; } catch { }
                         }));
                     }
                     catch { }
@@ -4759,12 +4837,15 @@ namespace WindowsFormsApplication1
             public readonly long CallbackTimestamp;
             /// <summary>★第86轮：该帧曝光时间（微秒，来自 pFrameInfo.fExposureTime）。</summary>
             public readonly float ExposureUs;
-            public InspectionFrame(Bitmap image, CameraTriggerRecord trigger, long callbackTimestamp, float exposureUs)
+            /// <summary>★第91轮 P1：停止态手动软触发的调机帧（仅画面显示，不计入生产统计/队列漏帧归因）。</summary>
+            public readonly bool DisplayOnlyManual;
+            public InspectionFrame(Bitmap image, CameraTriggerRecord trigger, long callbackTimestamp, float exposureUs, bool displayOnlyManual = false)
             {
                 Image = image;
                 Trigger = trigger;
                 CallbackTimestamp = callbackTimestamp;
                 ExposureUs = exposureUs;
+                DisplayOnlyManual = displayOnlyManual;
             }
         }
 
@@ -4912,12 +4993,12 @@ namespace WindowsFormsApplication1
         }
 
         private void EnqueueInspectFrame(int slot, Bitmap owned, CameraTriggerRecord trigger,
-            long callbackTimestamp = 0, float exposureUs = 0f)
+            long callbackTimestamp = 0, float exposureUs = 0f, bool displayOnlyManual = false)
         {
             // A null image represents a failed acquisition, processed in order as an NG transaction.
             if (_inspectStop || _disposingFlag || _switchingScheme || slot < 0 || slot >= 12)
             {
-                _frameAcct.Note(slot, FrameAccounting.Reason.EnqueueStopped);   // ★第53轮
+                if (!displayOnlyManual) _frameAcct.Note(slot, FrameAccounting.Reason.EnqueueStopped);   // ★第53轮
                 owned?.Dispose();
                 return;
             }
@@ -4932,8 +5013,9 @@ namespace WindowsFormsApplication1
                 int maxDepth = newestWins ? 1 : InspectQueueDepth;
                 while (_frameQueue[slot].Count >= maxDepth)
                 {
-                    _frameQueue[slot].Dequeue().Image?.Dispose();
-                    _frameAcct.Note(slot, FrameAccounting.Reason.QueueEvicted);   // ★第53轮
+                    InspectionFrame evicted = _frameQueue[slot].Dequeue();
+                    evicted.Image?.Dispose();
+                    if (!evicted.DisplayOnlyManual) _frameAcct.Note(slot, FrameAccounting.Reason.QueueEvicted);   // ★第53轮
                     int count = ++_droppedFrameCount[slot];
                     DateTime now = DateTime.Now;
                     // ★第88轮：丢帧日志不再每路每秒写一条（12路连续过载时一天可写百万行，淹没 GcValve 等关键日志）。
@@ -4947,7 +5029,7 @@ namespace WindowsFormsApplication1
                             + "，本次新增" + sinceLog + "；后续每5分钟或每满1万帧补记一次）");
                     }
                 }
-                _frameQueue[slot].Enqueue(new InspectionFrame(owned, trigger, callbackTimestamp, exposureUs));
+                _frameQueue[slot].Enqueue(new InspectionFrame(owned, trigger, callbackTimestamp, exposureUs, displayOnlyManual));
             }
             try { _inspectSignal[slot].Set(); } catch { }
         }
@@ -5088,6 +5170,8 @@ namespace WindowsFormsApplication1
         private int _gcValveWorkerScheduled;                   // 后台 GC 阀单飞标志（0=空闲，1=已排队/执行中）
         // ★第88轮：最近一次 GC 阀结果（供慢帧日志关联判断；单位：ms / TickCount）。
         private static int _gcValveLastEndTick;
+        private static int _gcValveStartTick;
+        private static int _gcValveRunning;
         private static int _gcValveLastCollectMs;
         private static int _gcValveLastFinalizeMs;
 
@@ -5123,7 +5207,8 @@ namespace WindowsFormsApplication1
                     _gcValveFired = true;
                     _logger.WriteLog("退役输入帧由 GC 回收：进程工作集 " + (ws / 1024 / 1024)
                         + "MB 超过 " + (_gcValveBytesLimit / 1024 / 1024)
-                        + "MB，将在后台强制执行一次 Gen2 并等待终结器（不阻塞检测线程）");
+                        + "MB，将在后台线程强制执行一次 Gen2 并等待终结器"
+                        + "（注意：GC 仍为全进程 STW，执行瞬间会暂停检测线程，耗时计入慢帧）");
                 }
                 if (!crossed && (ticks & RetiredFrameGcRetryMask) != 0) return;
                 // 单飞：同一时刻只允许一个后台 GC 阀任务，避免多路相机并发重复触发 GC。
@@ -5146,6 +5231,8 @@ namespace WindowsFormsApplication1
         {
             try
             {
+                System.Threading.Volatile.Write(ref _gcValveStartTick, Environment.TickCount);
+                System.Threading.Volatile.Write(ref _gcValveRunning, 1);
                 long gcTick0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 GC.Collect(2, GCCollectionMode.Forced, true);
                 long gcTickCollect = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -5161,13 +5248,14 @@ namespace WindowsFormsApplication1
                 // 保留「【关注】」「【严重】」与「GcValve: 强制 Gen2 停顿」关键字，现场可直接检索。
                 string gcLevel = gcMs > 500 ? "【严重】" : gcMs >= 100 ? "【关注】" : "";
                 _logger.WriteLog(gcLevel + "GcValve: 强制 Gen2 停顿 " + gcMs + "ms（Collect " + collectMs
-                    + "ms + 终结器 " + finalizeMs + "ms，后台执行不阻塞检测线程），工作集 "
+                    + "ms + 终结器 " + finalizeMs + "ms；后台线程发起但仍为全进程 STW，期间暂停检测线程），工作集 "
                     + (wsBefore / 1024 / 1024) + "MB → " + (wsAfter / 1024 / 1024)
                     + "MB，阈值 " + (_gcValveBytesLimit / 1024 / 1024) + "MB");
             }
             catch { }
             finally
             {
+                System.Threading.Volatile.Write(ref _gcValveRunning, 0);
                 System.Threading.Interlocked.Exchange(ref _gcValveWorkerScheduled, 0);
             }
         }
@@ -5973,10 +6061,16 @@ namespace WindowsFormsApplication1
                 string gcHint = "";
                 int gcEnd = System.Threading.Volatile.Read(ref _gcValveLastEndTick);
                 int sinceGc = unchecked(now - gcEnd);
-                if (gcEnd != 0 && sinceGc >= 0 && sinceGc <= 5000)
+                if (System.Threading.Volatile.Read(ref _gcValveRunning) != 0)
+                {
+                    gcHint = "，GC阀正在执行（全进程STW，暂停检测线程；已持续"
+                        + unchecked(now - System.Threading.Volatile.Read(ref _gcValveStartTick)) + "ms）";
+                }
+                else if (gcEnd != 0 && sinceGc >= 0 && sinceGc <= Math.Max(5000, (int)Math.Min(60000, endToEndMs + 500)))
                 {
                     gcHint = "，距GC阀结束" + sinceGc + "ms(Collect" + System.Threading.Volatile.Read(ref _gcValveLastCollectMs)
-                        + "ms/终结" + System.Threading.Volatile.Read(ref _gcValveLastFinalizeMs) + "ms)";
+                        + "ms/终结" + System.Threading.Volatile.Read(ref _gcValveLastFinalizeMs)
+                        + "ms；GC为全进程STW，可能拉长本帧耗时)";
                 }
                 _logger.WriteLog("【耗时异常】相机" + (camIdx + 1) + " 端到端" + endToEndMs.ToString("F1")
                     + "ms，处理" + processMs.ToString("F1") + "ms[输入/预览" + prepMs.ToString("F1")
@@ -5994,11 +6088,13 @@ namespace WindowsFormsApplication1
             EnsureCameraOutWork(); // ★P2-1：本帧用输出队列，惰性初始化一次
             // ★第53轮：本帧是否已在「总数计算」处计入检测数——异常逃逸时据此决定要不要记丢帧。
             bool countedThisFrame = false;
+            bool displayOnlyManual = false;
+            bool acctQueue = fromInspectQueue;
             try
             {
                 if (myjob?.block == null)
                 {
-                    if (fromInspectQueue)
+                    if (fromInspectQueue && !(frameTrigger != null && frameTrigger.IsManual))
                         NoteRecordDrop(myjob, FrameAccounting.Reason.MasterGate,
                             "该路检测流程未加载（block 为空），本帧已接收但未检测，计入漏帧", true);
                     return;
@@ -6013,15 +6109,19 @@ namespace WindowsFormsApplication1
                 string tempout3;
                 string modbustcps = "无";
                 string modbusrtus = "无";
-                CogImageFileBMP tempfilebmp = myjob.Cogbmp;
+                // ★第91轮 P1：停止态界面手动软触发的调机帧——允许跑流程仅用于画面/结果展示，
+                //   不进入生产统计/IO/PLC/存图；也不计入帧账本漏帧/耗时异常日志。
+                displayOnlyManual = frameTrigger != null && frameTrigger.IsManual
+                    && !(_jobs.yunxing && myjob.yun == 1 && myjob.en == 1);
+                acctQueue = fromInspectQueue && !displayOnlyManual;
                 //if (myjob.IOyanshi == 0)
                 //    tempyanshi = false;
-                if (((_jobs.yunxing == true && myjob.yun == 1) || myjob.trriger == 1) && myjob.en == 1)
+                if (displayOnlyManual || (((_jobs.yunxing == true && myjob.yun == 1) || myjob.trriger == 1) && myjob.en == 1))
                 {
                     if (_jobs.yunxing && myjob.yun == 1 && myjob.trriger == 0
                         && IsCommTriggerMode(myjob.triggerMode) && !_jobs.CommTriggerArmed)
                     {
-                        if (fromInspectQueue)
+                        if (acctQueue)
                             NoteRecordDrop(myjob, FrameAccounting.Reason.MasterGate,
                                 "运行中但通讯触发未布防（PLC 链路断开/未使能），本帧已接收但未检测，计入漏帧", true);
                         return;
@@ -6055,7 +6155,14 @@ namespace WindowsFormsApplication1
                                         decimal jiajutemp = next;
                                         SafeBeginInvoke(new Action(() =>
                                         {
-                                            numericUpDown3.Value = jiajutemp;
+                                            // ★第91轮：标记程序回写，ValueChanged 不得反向覆盖更新的快照
+                                            try
+                                            {
+                                                _zhuanpanEchoFromDetection = true;
+                                                numericUpDown3.Value = jiajutemp;
+                                            }
+                                            catch { }
+                                            finally { _zhuanpanEchoFromDetection = false; }
                                         }));
                                         _jobs.myjob1.block.Inputs["jiajuhao"].Value = jiajutemp;
                                     }
@@ -6130,7 +6237,7 @@ namespace WindowsFormsApplication1
                             }
                             if (_switchingScheme)
                             {
-                                if (fromInspectQueue)
+                                if (acctQueue)
                                     NoteRecordDrop(myjob, FrameAccounting.Reason.RecordStopping,
                                         "方案切换中丢弃旧帧，本帧已接收但未检测，计入漏帧", true);
                                 ReleaseFrameBitmap(camIdx);
@@ -6261,7 +6368,7 @@ namespace WindowsFormsApplication1
                             double endToEndMs = ComputeFrameLatencyMs(frameTrigger, frameCallbackTimestamp, frameExposureUs,
                                 resultTimestamp, inspectStartTimestamp);
                             myjob.time = (long)Math.Round(endToEndMs, MidpointRounding.AwayFromZero);
-                            LogSlowInspectionIfNeeded(camIdx, fromInspectQueue, frameTrigger, frameCallbackTimestamp,
+                            LogSlowInspectionIfNeeded(camIdx, acctQueue, frameTrigger, frameCallbackTimestamp,
                                 frameExposureUs, inspectStartTimestamp, runStartTimestamp, runEndTimestamp,
                                 resultTimestamp, processMs, endToEndMs);
                             // ★第89轮 P1-1：统一最终判定——超时NG必须同时落到所有下游通道，
@@ -6283,7 +6390,9 @@ namespace WindowsFormsApplication1
                             //   每路至多1个UI刷新委托在途（最新值覆盖），不再受200ms/5fps限流，也不因本帧图片被丢而不更新。
                             if (myjob.xuanran && camIdx >= 0 && camIdx < 12 && IsRawDisplayActive(camIdx))
                             {
-                                try { UpdateRawResultText(camIdx, finalResultText, finalResultText, myjob.latencyMs); }
+                                // ★第91轮：恢复 Output3 优先显示（原图文字保留现场具体 NG 原因/代码），
+                                //   超时/失败分支已把 tempout3 覆写为 Reject/空，口径仍与统一判定一致。
+                                try { UpdateRawResultText(camIdx, tempout1, tempout3, myjob.latencyMs); }
                                 catch (Exception exRawText)
                                 {
                                     WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
@@ -6292,6 +6401,10 @@ namespace WindowsFormsApplication1
                                 }
                             }
                        
+                            // ★第91轮 P1：生产侧输出（IO/协议/自动曝光/工具记录/统计/CSV）整段对
+                            //   “停止态手动调机帧”关闭，只保留下面的画面显示与结果文字。
+                            if (!displayOnlyManual)
+                            {
                             #region 流程封
 
                             // ★第90轮 P2：原 if (myjob.IO) 恒为 true（全仓只有初始化置 true、从不清零），
@@ -6311,35 +6424,18 @@ namespace WindowsFormsApplication1
                                 bool ioInverted = string.Equals(shuchuqufan, "Reject", StringComparison.OrdinalIgnoreCase);
                                 bool sendOkPulse = ioInverted ? effectiveNg : !effectiveNg;
                                 bool sendNgPulse = ioInverted ? !effectiveNg : effectiveNg;
-                                if (camIdx >= 0 && sendOkPulse && myjob.outputok < 3)
+                                // ★第91轮：改为每路可重触发单稳态脉冲（保持期内同极性结果只续期不拉低，
+                                //   无队列积压/丢脉冲；极性变化先断旧线再通新线；停止/切型/退出立即复位）。
+                                if (camIdx >= 0 && camIdx < 12)
                                 {
-                                    int io = camIdx + 1;
-                                    _cameraOutWork[io - 1].Enqueue(() =>
+                                    var ioPulse = _cameraIoPulses != null ? _cameraIoPulses[camIdx] : null;
+                                    if (ioPulse != null)
                                     {
-                                        if (Volatile.Read(ref _executionEpoch) != executionEpoch) return;   // ★第90轮 P1-2：过期脉冲丢弃
-                                        try
-                                        {
-                                            _jobs.SetOk(io, 1);
-                                            try { Thread.Sleep(IOOutputMs(myjob)); } catch { Thread.Sleep(100); }
-                                            _jobs.SetOk(io, -1);
-                                        }
-                                        catch { }
-                                    });
-                                }
-                                if (camIdx >= 0 && sendNgPulse && myjob.outputng < 3)
-                                {
-                                    int io = camIdx + 1;
-                                    _cameraOutWork[io - 1].Enqueue(() =>
-                                    {
-                                        if (Volatile.Read(ref _executionEpoch) != executionEpoch) return;   // ★第90轮 P1-2：过期脉冲丢弃
-                                        try
-                                        {
-                                            _jobs.SetNg(io, 1);
-                                            try { Thread.Sleep(IOOutputMs(myjob)); } catch { Thread.Sleep(100); }
-                                            _jobs.SetNg(io, -1);
-                                        }
-                                        catch { }
-                                    });
+                                        bool wantOk = sendOkPulse;
+                                        bool underGate = wantOk ? myjob.outputok < 3 : myjob.outputng < 3;
+                                        if (underGate)
+                                            ioPulse.Trigger(wantOk, IOOutputMs(myjob), executionEpoch);
+                                    }
                                 }
                             }
                             // ★修复（无协议反馈语义，现场确认）：无协议没有反馈寄存器，反馈就是沿该连接的
@@ -6486,17 +6582,16 @@ namespace WindowsFormsApplication1
                             }
                             if (gongjujilu == 1 && (myjob.trrigerEn == true || NormalizeTriggerMode(myjob.triggerMode) == "通讯触发"))
                             {
-                                // ★ 按需创建（性能优先）：未启用工具记录的帧不再生成空转任务
-                                int toolLogEpoch = executionEpoch;
-                                Task.Run(() =>
+                                // ★第91轮：不再 Task.Run 后台二次抢令牌/同步 Invoke——就在检测线程上（仍持有本路令牌，
+                                //   block.Run 刚结束）读取子工具状态为纯 C# 快照，UI 只做异步赋值（SafeBeginInvoke）。
+                                try
                                 {
-                                    if (Volatile.Read(ref _executionEpoch) != toolLogEpoch) return;   // ★第90轮 P1-2：旧方案工具记录任务丢弃
-                                    try
-                                    {
-                                        gongjukuai(myjob.path_number, tempout1);
-                                    }
-                                    catch { }
-                                });
+                                    gongjukuai(myjob.path_number, tempout1);
+                                }
+                                catch (Exception ex)
+                                {
+                                    _logger.WriteLog("相机" + (camIdx + 1) + " 工具记录异常: " + ex.Message);
+                                }
                             }
                            
                             if (myjob.trrigerEn == true || NormalizeTriggerMode(myjob.triggerMode) == "通讯触发" || cuntu == 1)
@@ -6661,6 +6756,7 @@ namespace WindowsFormsApplication1
                                 });
                                 }
                             }
+                            }   // ★第91轮 P1：结束生产输出段（displayOnlyManual 时整段跳过）
                             // ★第86轮：检测已落后(本帧出队后队列仍非空)时跳过本帧全部显示调度（含 CreateLastRunRecord/原图缩略图），
                             //   只保留上面的结果文字快照刷新，确保显示永不拖慢检测追帧。
                             if (!shedDisplay && myjob.xuanran && !myjob.roi)
@@ -6855,7 +6951,7 @@ namespace WindowsFormsApplication1
                                 }
                                 }
                             }
-                            if ((myjob.cuntu || cuntu == 1) && _jobs.yunxing)
+                            if (!displayOnlyManual && (myjob.cuntu || cuntu == 1) && _jobs.yunxing)
                             {
                                 // ★ 性能优先策略（2026-09-04）：存图改"每相机单飞 + 忙则丢"。
                                 //   同一相机同时至多 1 张在后台写盘；上一张未写完时本帧存图直接丢弃（允许漏存），
@@ -6863,9 +6959,10 @@ namespace WindowsFormsApplication1
                                 //   帧像素在检测线程此刻（bmp[camIdx] 仍有效）自包含复制，后台写盘不再依赖
                                 //   block.Inputs 的引用生命周期（消除旧 tempimage 被下帧 AssignBlockInputImage 释放的竞态）。
                                 bool gate = myjob.trrigerEn == true || NormalizeTriggerMode(myjob.triggerMode) == "通讯触发" || cuntu == 1;
-                                // ★第89轮 P1-1：存OK/NG图统一由最终判定驱动，超时NG不会再因 Output3 仍为 Accept 而存进 OK 目录
-                                bool wantOk = gate && myjob.cunok && !effectiveNg;
-                                bool wantNg = gate && myjob.cunng && effectiveNg;
+                                // ★第91轮：恢复原版 Output3 优先的存图分流语义（Output3 非“空”时按 Output3 判定），
+                                //   超时/失败分支已统一覆写 tempout1/tempout3，因此超时NG仍强制落 NG 目录。
+                                bool wantOk = gate && myjob.cunok && (tempout3 == "空" ? tempout1 == "Accept" : tempout3 == "Accept");
+                                bool wantNg = gate && myjob.cunng && (tempout3 == "空" ? tempout1 != "Accept" : tempout3 == "Reject");
                                 bool wantSave = (wantOk || wantNg) && camIdx >= 0 && camIdx < 12;
                                 bool saveClaimed = wantSave && Interlocked.CompareExchange(ref _saveFlying[camIdx], 1, 0) == 0;
                                 if (wantSave && !saveClaimed)
@@ -6949,7 +7046,7 @@ namespace WindowsFormsApplication1
                                                                     myjob.ok1 = 1;
                                                                     try
                                                                     {
-                                                                        cuntu_fangfa(tempfilebmp, jobnumber, saveOkRoot, "OK", temptime, imgSave, saveUnlimited, saveDay);
+                                                                        cuntu_fangfa(jobnumber, saveOkRoot, "OK", temptime, imgSave, saveUnlimited, saveDay);
                                                                     }
                                                                     finally { myjob.ok1 = 0; }
                                                                 }
@@ -6961,7 +7058,7 @@ namespace WindowsFormsApplication1
                                                                     myjob.ng1 = 1;
                                                                     try
                                                                     {
-                                                                        cuntu_fangfa(tempfilebmp, jobnumber, saveNgRoot, cuowu1, temptime, imgSave, saveUnlimited, saveDay);
+                                                                        cuntu_fangfa(jobnumber, saveNgRoot, cuowu1, temptime, imgSave, saveUnlimited, saveDay);
                                                                     }
                                                                     finally { myjob.ng1 = 0; }
                                                                 }
@@ -7024,7 +7121,7 @@ namespace WindowsFormsApplication1
                     {
                         // ★第53轮：这道门原先无 else、无日志——作业状态不是 Stopped 时整段检测被跳过，
                         //   帧已接收（漏帧+1）却一声不响。
-                        if (fromInspectQueue)
+                        if (acctQueue)
                             NoteRecordDrop(myjob, FrameAccounting.Reason.JobNotStopped,
                                 "VisionPro 作业状态不是 Stopped（当前=" + myjob.job.State + "），整段检测被跳过，计入漏帧", true);
                     }
@@ -7032,7 +7129,7 @@ namespace WindowsFormsApplication1
                 else
                 {
                     // ★第53轮：总门不通过（问题1 的落点——停止态手动软触发的帧正是从这里静默溜走）。
-                    if (fromInspectQueue)
+                    if (acctQueue)
                         NoteRecordDrop(myjob, FrameAccounting.Reason.MasterGate,
                             "总门不通过（运行中=" + (_jobs.yunxing ? "是" : "否")
                             + " 该路已启动=" + myjob.yun + " 该路使能=" + myjob.en
@@ -7045,7 +7142,7 @@ namespace WindowsFormsApplication1
 
                 _logger.WriteLog(ex.ToString() + "相机" + myjob.path_number);
                 // ★第53轮：异常逃逸的帧没有产生检测数（若已自增则不算丢，避免归因超出差额）。
-                if (fromInspectQueue && !countedThisFrame)
+                if (acctQueue && !countedThisFrame)
                     NoteRecordDrop(myjob, FrameAccounting.Reason.CoreException,
                         "检测流程异常，本帧未产生检测数，计入漏帧", true);
             };
@@ -7344,16 +7441,26 @@ namespace WindowsFormsApplication1
                                 label254.Text = _lostFrameCache[11];   // ★P2-2 读后台采样缓存（原 GetLostFrame 每圈 P/Invoke）
                                 label255.Text = (m_nFrames[11] - _jobs.myjob12.sum).ToString();
                             }
-                            // ★2026-11-23：离线相机显示——在 UI 线程直接按"方案内(block绑定)但句柄为空"判据
-                            //   计算，持续显示、不闪；不依赖 timer2 是否已启用或 cameraState 的临时拼接。
-                            try
+                        }
+                        // ★第91轮：离线提示/授权到期/耗时等公共标签移出 if (tongji != 0)，
+                        //   统计限制模式下也持续刷新，不再全部停刷。
+                        // ★2026-11-23：离线相机显示——在 UI 线程直接按"方案内(block绑定)但句柄为空"判据
+                        //   计算，持续显示、不闪；不依赖 timer2 是否已启用或 cameraState 的临时拼接。
+                        try
                             {
                                 int jcUI = (manager1 != null) ? manager1.JobCount : 0;
                                 System.Text.StringBuilder offUI = new System.Text.StringBuilder();
                                 for (int ci = 0; ci < 12 && ci < jcUI; ci++)
                                 {
+                                    // ★第91轮 P0：运行稳定后（非启动流程中）yun==0 或未取流也视为离线/未采，
+                                    //   避免“句柄在线但根本没开流”的静默停检相机不显示任何提示。
+                                    bool notGrabbingInRun = System.Threading.Volatile.Read(ref _startFlowRunning) == 0
+                                        && _jobs != null && _jobs.yunxing && _jobs.Myjobs != null && ci < _jobs.Myjobs.Length
+                                        && _jobs.Myjobs[ci] != null
+                                        && (_jobs.Myjobs[ci].yun == 0 || !IsCameraGrabbing(ci));
                                     if (_cameraCtrl.Cameras[ci] == null
-                                        || System.Threading.Volatile.Read(ref _cameraSdkFault[ci]) == 1)
+                                        || System.Threading.Volatile.Read(ref _cameraSdkFault[ci]) == 1
+                                        || notGrabbingInRun)
                                     {
                                         if (offUI.Length > 0) offUI.Append("  ");
                                         offUI.Append("相机").Append(ci + 1).Append("离线");
@@ -7394,7 +7501,9 @@ namespace WindowsFormsApplication1
                                 {
                                     if (monitorTotalTimeLabels != null && monitorTotalTimeLabels[_ti] != null)
                                     {
-                                        long t = (long)Math.Round(_jobs.Myjobs[_ti].latencyMs, MidpointRounding.AwayFromZero);
+                                        // ★第91轮：监控页“总耗时”必须显示端到端耗时 myjob.time（排队+曝光+处理+输出），
+                                        //   latencyMs 只是显示口径（曝光+处理），不能用在这里。
+                                        long t = _jobs.Myjobs[_ti].time;
                                         monitorTotalTimeLabels[_ti].Text = "总:" + t.ToString() + "ms";
                                     }
                                 }
@@ -7404,7 +7513,6 @@ namespace WindowsFormsApplication1
                                 label61.Text = _jobs.myjob4.runcishu.ToString();
                             }
                             catch { }
-                        }
                         if (_jobs.yunxing == true)
                         {
                             
@@ -8930,26 +9038,25 @@ namespace WindowsFormsApplication1
             {
                 _logger.WriteLog("dlg 退出释放异常: " + ex.Message);
             }
-            // ★P2-1：退出路径主动释放 12 路相机输出队列，避免残留后台线程
+            // ★第91轮：退出路径先释放 12 路 IO 脉冲控制器（Dispose 内部会先复位两路输出再退出线程），
+            //   再释放结果回写队列；均不置 null，残留调用对已释放对象自动 no-op/返回 false，不会 NRE。
             try
             {
-                if (_cameraOutWork != null)
+                if (_cameraIoPulses != null)
                 {
                     for (int i = 0; i < 12; i++)
                     {
-                        if (_cameraOutWork[i] != null) _cameraOutWork[i].Dispose();
+                        if (_cameraIoPulses[i] != null) _cameraIoPulses[i].Dispose();
                     }
-                        // ★fix②：不置 null。Dispose 后每个 Enqueue 因 _disposed=true 自动 no-op，
-                        // 保留数组引用，检测线程若有残留 _cameraOutWork[i].Enqueue 调用也不会 NRE。
-                        }
-                        // ★F9：结果回写专用队列同样释放（不置 null，理由同上）
-                        if (_cameraResultWork != null)
-                        {
-                        for (int i = 0; i < 12; i++)
-                        {
-                            if (_cameraResultWork[i] != null) _cameraResultWork[i].Dispose();
-                        }
-                        }
+                }
+                // ★F9：结果回写专用队列同样释放（不置 null，理由同上）
+                if (_cameraResultWork != null)
+                {
+                    for (int i = 0; i < 12; i++)
+                    {
+                        if (_cameraResultWork[i] != null) _cameraResultWork[i].Dispose();
+                    }
+                }
             }
             catch { }
             _disposingFlag = true;
@@ -9245,65 +9352,42 @@ namespace WindowsFormsApplication1
             //   后段各路的输出状态残留旧值；且 outputok/outputok2 与 outputng/outputng2 在
             //   JobService.SetOk/SetNg、timer17 测试输出中都是按 locker_ok/locker_ng 成对加锁写的，
             //   这里不加锁直接清，可与脉冲线程交叉成"半新半旧"配对（指示灯显示与实际输出不一致）。
-            // ★第90轮 P2：改走各路 IO 队列尾部命令——排在该路在途脉冲之后、由队列工作线程持锁成对复位，
-            //   不再在 UI 线程同步抢锁/无锁写/同步调用输出回调；waitForCompletion=true 时有限等待排空，
-            //   保证“启动前/关闭前复位完成”的时序不被异步化破坏。
+            // ★第91轮：IO 脉冲改由各路线程控制的可重触发单稳态控制器管理——先异步通知 12 路
+            //   放弃保持并强制复位两路输出；waitForCompletion=true（启动前/关闭前）时共享 1500ms
+            //   预算等待各路真正回到断态，保证复位完成后再继续后续流程。
             var jobs = _jobs;
             if (jobs == null || jobs.Myjobs == null) return;
-            var outWork = _cameraOutWork;
-            if (outWork != null)
+            var ioPulses = _cameraIoPulses;
+            if (ioPulses != null)
             {
-                var done = waitForCompletion ? new System.Threading.ManualResetEventSlim(false) : null;
-                int pending = 0;
-                for (int i = 0; i < 12 && i < jobs.Myjobs.Length; i++)
+                int count = Math.Min(12, ioPulses.Length);
+                for (int i = 0; i < count; i++)
                 {
-                    if (jobs.Myjobs[i] == null || outWork[i] == null) continue;
-                    Myjob job = jobs.Myjobs[i];
-                    int slot = i;
-                    System.Threading.Interlocked.Increment(ref pending);
-                    outWork[slot].Enqueue(() =>
-                    {
-                        try
-                        {
-                            lock (job.locker_ok)
-                            {
-                                job.outputok = 0;
-                                job.outputok2 = -1;
-                            }
-                            lock (job.locker_ng)
-                            {
-                                job.outputng = 0;
-                                job.outputng2 = -1;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            try { _logger.WriteLog("复位相机" + (slot + 1) + "输出状态失败: " + ex.Message); } catch { }
-                        }
-                        finally
-                        {
-                            if (done != null && System.Threading.Interlocked.Decrement(ref pending) == 0)
-                            {
-                                try { done.Set(); } catch { }
-                            }
-                        }
-                    });
+                    var p = ioPulses[i];
+                    if (p != null) p.RequestReset();
                 }
-                if (done != null)
+                if (waitForCompletion)
                 {
-                    try
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    bool allOff = true;
+                    for (int i = 0; i < count; i++)
                     {
-                        if (pending > 0 && !done.Wait(1500))
-                            _logger.WriteLog("复位输出：等待各路 IO 队列排空超时(1500ms)，输出线可能未全部回到断态");
+                        var p = ioPulses[i];
+                        if (p == null) continue;
+                        int remaining = 1500 - (int)sw.ElapsedMilliseconds;
+                        if (remaining < 1 || !p.WaitForOutputsOff(remaining))
+                        {
+                            allOff = false;
+                            break;
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        try { _logger.WriteLog("复位输出等待异常: " + ex.Message); } catch { }
-                    }
-                    finally { done.Dispose(); }
+                    if (!allOff)
+                        _logger.WriteLog("复位输出：等待各路 IO 输出回断态超时(1500ms)，输出线可能未全部回到断态");
                 }
                 return;
             }
+            // 控制器尚未惰性初始化（首次启动前无采集帧）：保留直接复位路径，但把 TryEnter(0) 改为有界等锁，
+            // 抢不到锁时不再无锁写，避免成对字段半新半旧；单路最多等 100ms，最坏情况受总路数限制。
             // 队列尚未惰性初始化（首次启动前无采集帧）：保留直接复位路径，但把 TryEnter(0) 改为有界等锁，
             // 抢不到锁时不再无锁写，避免成对字段半新半旧；单路最多等 100ms，最坏情况受总路数限制。
             int nowTick = Environment.TickCount;
@@ -9977,14 +10061,15 @@ namespace WindowsFormsApplication1
                     else
                     {
                         int _cfLastMs = System.Threading.Volatile.Read(ref _contFrameLastMs[i]);
+                        int _effContStallMs = EffectiveContFrameStallTimeoutMs;
                         if (System.Threading.Volatile.Read(ref _contFrameBaselineSet[i]) != 0
-                            && (uint)(_tickNow - _cfLastMs) > (uint)_contFrameStallTimeoutMs)
+                            && (uint)(_tickNow - _cfLastMs) > (uint)_effContStallMs)
                         {
                             if (System.Threading.Interlocked.CompareExchange(ref _triggerRecovering[i], 1, 0) == 0)
                             {
                                 try
                                 {
-                                    _logger.WriteLog("相机" + (i + 1) + " 连续运行 " + (_contFrameStallTimeoutMs / 1000) + " 秒无新帧，判定取流停摆：停采重建取流");
+                                    _logger.WriteLog("相机" + (i + 1) + " 连续运行 " + (_effContStallMs / 1000) + " 秒无新帧，判定取流停摆：停采重建取流");
                                     System.Threading.Volatile.Write(ref _grabRecoveryPending[i], 1);
                                     RebuildGrabFor(i, "连续停摆");
                                     // 重置基线，避免下一轮立即重复触发（重建失败则由 _grabRecoveryPending 接力重试）
@@ -10023,7 +10108,7 @@ namespace WindowsFormsApplication1
                     continue;
                 }
                 double age = _jobs.OldestPendingTriggerAgeMs(i);
-                if (age < 0 || age < _triggerFrameTimeoutMs) continue;
+                if (age < 0 || age < EffectiveTriggerFrameTimeoutMs) continue;
                 if (System.Threading.Interlocked.CompareExchange(ref _triggerRecovering[i], 1, 0) != 0) continue;
                 try
                 {
@@ -10158,7 +10243,11 @@ namespace WindowsFormsApplication1
                                                 {
                                                     int capturedSlot = boundSlot;
                                                     this.Invoke(new Action(() => ApplyCameraUiAfterConnect(capturedSlot)));
-                                                    if (_jobs.yunxing && System.Threading.Volatile.Read(ref _manualGrabStopped[capturedSlot]) == 0)
+                                                    // ★第91轮 P0：单独识别“运行中但该路被人工停采”——重连只恢复句柄，不开流，
+                                                    //   日志明确标注“保持人工停采，未开流”，不得再假报“重连成功”。
+                                                    bool keepManualStopped = _jobs.yunxing
+                                                        && System.Threading.Volatile.Read(ref _manualGrabStopped[capturedSlot]) != 0;
+                                                    if (_jobs.yunxing && !keepManualStopped)
                                                     {
                                                         _jobs.Myjobs[capturedSlot].yun = 1;
                                                         int grabRet;
@@ -10184,7 +10273,10 @@ namespace WindowsFormsApplication1
                                                         }
                                                     }
                                                     cameraState += "相机" + (capturedSlot + 1) + "已重连\r\n";
-                                                    _logger.WriteLog("相机" + (capturedSlot + 1) + "重连成功，deviceIndex=" + i_temp);
+                                                    if (keepManualStopped)
+                                                        _logger.WriteLog("相机" + (capturedSlot + 1) + "已重连（保持人工停采，未开流），deviceIndex=" + i_temp);
+                                                    else
+                                                        _logger.WriteLog("相机" + (capturedSlot + 1) + "重连成功，deviceIndex=" + i_temp);
                                                     reconnectedThisTick = true;
                                                 }
                                                 if (nameMatched)
@@ -10251,11 +10343,17 @@ namespace WindowsFormsApplication1
                                     }
                                     else
                                     {
-                                        _logger.WriteLog(camName + "重连成功");
+                                        // ★第91轮 P0：人工停采路重连只恢复句柄、不开流，日志明确说明。
+                                        bool keepManualStopped = _jobs.yunxing
+                                            && System.Threading.Volatile.Read(ref _manualGrabStopped[slot]) != 0;
+                                        if (keepManualStopped)
+                                            _logger.WriteLog(camName + "已重连（保持人工停采，未开流）");
+                                        else
+                                            _logger.WriteLog(camName + "重连成功");
                                         reconnectedThisTick = true;
                                         job.state = camName + "断线\r\n";
                                         this.Invoke(new Action(() => ApplyCameraUiAfterConnect(slot)));
-                                        if (_jobs.yunxing && System.Threading.Volatile.Read(ref _manualGrabStopped[slot]) == 0)
+                                        if (_jobs.yunxing && !keepManualStopped)
                                         {
                                             job.yun = 1;
                                             int grabRet;
@@ -10298,8 +10396,14 @@ namespace WindowsFormsApplication1
                         System.Text.StringBuilder off = new System.Text.StringBuilder();
                         for (int ci = 0; ci < 12 && ci < jc; ci++)
                         {
+                            // ★第91轮 P0：与 UI 线程口径一致——运行稳定后 yun==0 或未取流也显示离线/未采。
+                            bool notGrabbingInRun = System.Threading.Volatile.Read(ref _startFlowRunning) == 0
+                                && _jobs != null && _jobs.yunxing && _jobs.Myjobs != null && ci < _jobs.Myjobs.Length
+                                && _jobs.Myjobs[ci] != null
+                                && (_jobs.Myjobs[ci].yun == 0 || !IsCameraGrabbing(ci));
                             if (_cameraCtrl.Cameras[ci] == null
-                                || System.Threading.Volatile.Read(ref _cameraSdkFault[ci]) == 1)
+                                || System.Threading.Volatile.Read(ref _cameraSdkFault[ci]) == 1
+                                || notGrabbingInRun)
                             {
                                 if (off.Length > 0) off.Append("  ");
                                 off.Append("相机").Append(ci + 1).Append("离线");
@@ -11622,6 +11726,13 @@ namespace WindowsFormsApplication1
 
         private void button11_Click_1(object sender, EventArgs e)
         {
+                // ★第91轮 P1：启动流程进行中收到停止请求（按钮已禁用，这里兜底程序化调用/关闭路径）——
+                //   置取消标志让 button1_Click 中止逐路开流，并在收尾走统一停止收口。
+                if (System.Threading.Volatile.Read(ref _startFlowRunning) != 0)
+                {
+                    System.Threading.Interlocked.Exchange(ref _cancelRunStart, 1);
+                    try { _logger.WriteLog("启动过程中收到停止请求：取消本次启动"); } catch { }
+                }
                 // ★第89轮 P0-3：停止运行一开始就置位运行态/全部 yun/撤防/清 pending/排空队列，并持 _cameraLock
                 //   统一停流，避免循环停流期间看门狗/重连/PLC 继续触发，或并发操作 SDK 原生句柄。
                 AdvanceExecutionEpoch();   // ★第90轮 P1-2：旧运行在途异步任务全部作废
@@ -11634,7 +11745,8 @@ namespace WindowsFormsApplication1
                         if (_jobs.Myjobs[_si] == null) continue;
                         _jobs.Myjobs[_si].yun = 0;
                         _jobs.Myjobs[_si].trriger = 0;
-                        System.Threading.Volatile.Write(ref _manualGrabStopped[_si], 1);
+                        // ★第91轮 P0：全局停止不再置人工停采标志（仅单路 StopGrabFor 置位），
+                        //   否则运行中某路首次开流失败后，重连永远被该标志挡住而不开流。
                         System.Threading.Volatile.Write(ref _grabRecoveryPending[_si], 0);
                     }
                 }
@@ -15191,7 +15303,16 @@ namespace WindowsFormsApplication1
             int nRet = TriggerSoftwareCamera(index);
             if (MyCamera.MV_OK != nRet)
             {
-                ShowErrorMsg("Trigger Software Fail!", nRet);
+                // ★第91轮 P1：-1 是软件门控拒绝（RejectSoftTrigger 已限流写清原因），不是海康 SDK 错误码；
+                //   原样传给 ShowErrorMsg 会弹出 "Error =0xFFFFFFFF..." 模态框并卡住调试操作。
+                if (nRet == -1)
+                {
+                    _logger.WriteLog("相机" + (index + 1) + " 手动触发被门控拒绝（原因见上一条“触发被拒绝”日志）");
+                }
+                else
+                {
+                    ShowErrorMsg("Trigger Software Fail!", nRet);
+                }
                 return;
             }
 
@@ -15376,6 +15497,7 @@ namespace WindowsFormsApplication1
             // ★第86轮：本帧回帧时刻/曝光随帧携带，替代多帧排队时会被下一帧覆盖的 job.timewatch/cameraAcqTicks。
             long callbackTimestamp = 0;
             float callbackExposureUs = 0f;
+            bool displayOnlyManual = false;
             try
             {
                 callbackTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -15403,8 +15525,14 @@ namespace WindowsFormsApplication1
                 }
                 // ★修复（低项复审）：确定要收这一帧后才计入接收数——原实现把计数放在触发检查之前，
                 //   没有在途触发的多余帧会先加"接收"再记"接收前丢弃"，界面漏帧(接收−已检)被抬高。
-                Interlocked.Increment(ref m_nFrames[nIndex]);
-                counted = true;
+                // ★第91轮 P1：停止态手动软触发（调机）帧不抬接收数、不进帧账本，只送显示。
+                displayOnlyManual = trigger != null && trigger.IsManual
+                    && !(_jobs.yunxing && _jobs.Myjobs[nIndex].yun == 1 && _jobs.Myjobs[nIndex].en == 1);
+                if (!displayOnlyManual)
+                {
+                    Interlocked.Increment(ref m_nFrames[nIndex]);
+                    counted = true;
+                }
                 if (srcFmt == CameraPixelFormat.Unknown)
                 {
                     if (pFrameInfo.nFrameLen == 0)
@@ -15463,7 +15591,7 @@ namespace WindowsFormsApplication1
                 // ★第86轮：耗时已改为随帧携带 callbackTimestamp/exposureUs 计算（见 InspectionFrame），
                 //   不再向共享的 Myjob.cameraAcqTicks/timewatch 写入，避免下一帧回调覆盖上一帧的在途数据。
                 _jobs.Myjobs[nIndex].jieshouZifu = "null";
-                EnqueueInspectFrame(nIndex, owned, trigger, callbackTimestamp, callbackExposureUs);
+                EnqueueInspectFrame(nIndex, owned, trigger, callbackTimestamp, callbackExposureUs, displayOnlyManual);
                 frameQueued = true;
             }
             catch (Exception ex)

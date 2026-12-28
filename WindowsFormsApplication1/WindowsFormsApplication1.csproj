@@ -477,8 +477,10 @@
     <Compile Include="Core\Threading\IUiDispatcher.cs" />
     <Compile Include="Core\Threading\ControlUiDispatcher.cs" />
     <Compile Include="Core\Threading\CameraWorkQueue.cs" />
+    <Compile Include="Core\Threading\RetriggerableIoPulse.cs" />
     <Compile Include="Core\Threading\InspectionLifecycle.cs" />
     <Compile Include="Core\Storage\SaveDirectoryIndex.cs" />
+    <Compile Include="Services\CommLinkTimeoutConfig.cs" />
     <Compile Include="Core\Camera\CameraPixelFormat.cs" />
     <Compile Include="Core\Camera\CameraDeviceInfo.cs" />
     <Compile Include="Core\Camera\HikCameraEnumerator.cs" />

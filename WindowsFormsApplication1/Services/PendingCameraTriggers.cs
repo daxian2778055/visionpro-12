@@ -13,10 +13,14 @@ namespace WindowsFormsApplication1
         /// <summary>★第86轮：触发登记时的单调高精度时间戳（Stopwatch.GetTimestamp），
         /// 用于计算“拍照触发→出结果”端到端耗时；不受系统校时跳变影响。</summary>
         public readonly long TriggeredAtTimestamp;
-        public CameraTriggerRecord(KeyValuePair<string, string> payload, CommTriggerSource source)
+        /// <summary>★第91轮 P1：是否来自界面“手动触发”按钮（而非 PLC/协议通讯触发）。
+        /// 停止态下手动软触发用于调机，只做画面显示，不进入生产统计/IO/PLC 输出。</summary>
+        public readonly bool IsManual;
+        public CameraTriggerRecord(KeyValuePair<string, string> payload, CommTriggerSource source, bool isManual = false)
         {
             Payload = payload;
             Source = source;
+            IsManual = isManual;
             TriggeredAtUtc = DateTime.UtcNow;
             TriggeredAtTimestamp = Stopwatch.GetTimestamp();
         }
@@ -32,6 +36,17 @@ namespace WindowsFormsApplication1
         private readonly int _capacity;
         public PendingCameraTriggers(int capacity = 3) { _capacity = capacity; }
         public bool HasPending { get { lock (_sync) return _pending.Count > 0; } }
+
+        /// <summary>★第91轮 P1：在途队列里是否存在界面手动触发记录（供停止态调试帧门控放行）。</summary>
+        public bool HasPendingManual()
+        {
+            lock (_sync)
+            {
+                for (var node = _pending.First; node != null; node = node.Next)
+                    if (node.Value.IsManual) return true;
+                return false;
+            }
+        }
 
         /// <summary>★第72轮：在途记录数快照。供上层在触发被拒时区分“队满（相机未回帧）”与“命令失败”。</summary>
         public int Count { get { lock (_sync) return _pending.Count; } }

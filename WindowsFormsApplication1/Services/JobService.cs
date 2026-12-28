@@ -49,8 +49,9 @@ namespace WindowsFormsApplication1
         /// <summary>由 InitializeJobManager / 方案切换写入的 VisionPro 作业管理器（ApplyCommTrigger 用它做 JobCount 门控）。</summary>
         public CogJobManager JobManager { get; set; }
 
-        /// <summary>相机软触发回调：由 Form1 接线到其 TriggerSoftwareCamera（触发逻辑涉及相机抓取态判断，留在 Form1）。</summary>
-        public Func<int, int> TriggerSoftwareCallback;
+        /// <summary>相机软触发回调：由 Form1 接线到其 SendSoftwareTrigger（触发逻辑涉及相机抓取态判断，留在 Form1）。
+        /// ★第91轮 P1：第二参数 isManual 区分界面手动触发与 PLC/协议通讯触发。</summary>
+        public Func<int, bool, int> TriggerSoftwareCallback;
         /// <summary>★第89轮 P0-2：通讯触发总门（切型/暂停/未运行时为 true），由 Form1 注入。</summary>
         public Func<bool> CommTriggerGateClosed;
 
@@ -103,6 +104,8 @@ namespace WindowsFormsApplication1
         }
 
         public bool HasPendingTrigger(int slot) => _pendingTriggers[slot].HasPending;
+        /// <summary>★第91轮 P1：某路是否有界面手动触发在途（用于停止态调机帧回调放行）。</summary>
+        public bool HasPendingManualTrigger(int slot) => slot >= 0 && slot < 12 && _pendingTriggers[slot].HasPendingManual();
         /// <summary>★ 2026-09-13：某路待回帧记录的最长等待毫秒数；无在途记录返回 -1。供回帧超时监测使用。</summary>
         public double OldestPendingTriggerAgeMs(int slot)
         {
@@ -123,7 +126,7 @@ namespace WindowsFormsApplication1
             for (int i = 0; i < 12; i++) ClearCommTriggerPending(i);
         }
 
-        public int RequestTrigger(int cameraIndex, KeyValuePair<string, string> payload, CommTriggerSource source)
+        public int RequestTrigger(int cameraIndex, KeyValuePair<string, string> payload, CommTriggerSource source, bool isManual = false)
         {
             if (cameraIndex < 0 || cameraIndex >= 12 || TriggerSoftwareCallback == null) return -1;
             if (IsContinuous(Myjobs[cameraIndex]) && !string.IsNullOrEmpty(payload.Key))
@@ -155,8 +158,8 @@ namespace WindowsFormsApplication1
                 }
                 return -1;
             }
-            return _pendingTriggers[cameraIndex].Execute(new CameraTriggerRecord(payload, source),
-                () => TriggerSoftwareCallback(cameraIndex));
+            return _pendingTriggers[cameraIndex].Execute(new CameraTriggerRecord(payload, source, isManual),
+                () => TriggerSoftwareCallback(cameraIndex, isManual));
         }
 
         /// <summary>★第72轮：队满拒绝日志限流时戳（按路）。</summary>

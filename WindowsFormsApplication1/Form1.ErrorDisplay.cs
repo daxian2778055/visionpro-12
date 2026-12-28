@@ -188,7 +188,7 @@ namespace WindowsFormsApplication1
         private int TriggerSoftwareCamera(int cameraIndex)
         {
             return _jobs.RequestTrigger(cameraIndex,
-                default(System.Collections.Generic.KeyValuePair<string, string>), null);
+                default(System.Collections.Generic.KeyValuePair<string, string>), null, true);
         }
 
         /// <summary>★第72轮：软触发被拒原因按路限流（5s/路）。原实现多条 -1 路径完全静默，
@@ -228,7 +228,7 @@ namespace WindowsFormsApplication1
             return -1;
         }
 
-        private int SendSoftwareTrigger(int cameraIndex)
+        private int SendSoftwareTrigger(int cameraIndex, bool isManual = false)
         {
             if (cameraIndex < 0 || cameraIndex >= 12)
                 return -1;
@@ -249,13 +249,18 @@ namespace WindowsFormsApplication1
             string trigMode = NormalizeTriggerMode(_jobs.Myjobs[cameraIndex].triggerMode);
             if (IsCommTriggerMode(trigMode))
             {
-                // ★第90轮 P2：统一“停止态通讯触发不计数/回调拒收”语义。
-                //   原实现停止态放行通讯触发：相机拍图→回调 m_nFrames+1→入队→GetRecordCore 总门拒绝→计为漏帧且不显示；
-                //   既污染接收计数又误导为丢帧。现直接拒绝下发，且回调侧同样要求运行中+已武装。
+                // ★第91轮 P1：区分界面手动触发(isManual=true)与 PLC/协议通讯触发。
+                //   手动触发用于停止态调机：相机已取流即放行，回调按“仅画面显示”处理（不计生产统计/IO/PLC）；
+                //   协议通讯触发在停止态仍直接拒绝，不抬高接收/漏帧计数。
                 if (!_jobs.yunxing)
-                    return RejectSoftTrigger(cameraIndex, "停止态（未点运行）不支持通讯触发；请先运行，或手动回图查看历史图");
-                if (!_jobs.CommTriggerArmed)
+                {
+                    if (!isManual)
+                        return RejectSoftTrigger(cameraIndex, "停止态（未点运行）不支持通讯触发；请先运行，或手动回图查看历史图");
+                }
+                else if (!_jobs.CommTriggerArmed)
+                {
                     return RejectSoftTrigger(cameraIndex, "检测未武装：仍在启动运行或方案切换中");
+                }
             }
             // ★ 相机未开始采集时不能发 TriggerSoftware，否则返回 80000106
             if (!IsCameraGrabbing(cameraIndex))
@@ -320,15 +325,23 @@ namespace WindowsFormsApplication1
         {
             if (slot < 0 || slot >= 12) return false;
             string mode = NormalizeTriggerMode(_jobs.Myjobs[slot].triggerMode);
-            if (mode == "连续运行" || mode == "触发拍照")
+            if (mode == "连续运行")
                 return true;
+            if (mode == "触发拍照")
+            {
+                // ★第91轮 P1：停止态仅放行界面手动触发（调机显示用），硬件触发的停止态帧不再
+                //   计入接收数后又被总门丢成漏帧。
+                return _jobs.yunxing || _jobs.HasPendingManualTrigger(slot);
+            }
             if (mode == "通讯触发")
             {
-                // ★第90轮 P2：停止态/切型中/未武装一律回调拒收——原实现停止态放行只增加接收计数，
-                //   进入 GetRecordCore 又被总门拒绝，白白抬高漏帧数。
-                if (!_jobs.yunxing || _switchingScheme) return false;
-                if (!_jobs.CommTriggerArmed) return false;
+                // ★第91轮 P1：停止态界面手动触发放行（仅显示，由回调/GetRecordCore 识别 IsManual 后跳过生产计数）；
+                //   协议通讯触发仍要求运行中+已武装，切型中一律拒收。
+                if (_switchingScheme) return false;
                 if (!_jobs.HasPendingTrigger(slot)) return false;
+                if (_jobs.HasPendingManualTrigger(slot)) return true;
+                if (!_jobs.yunxing) return false;
+                if (!_jobs.CommTriggerArmed) return false;
                 return true;
             }
             // ★2026-11-23 根因修复：触发模式内部值为空时，从 ini 读取并合法化后回填。
@@ -354,10 +367,14 @@ namespace WindowsFormsApplication1
                 {
                     _logger.WriteLog("相机" + (slot + 1) + " 触发模式内部值为空，已从 ini 回填 [" + iniMode + "]");
                 }
-                if (iniMode == "连续运行" || iniMode == "触发拍照") return true;
-                if (!_jobs.yunxing || _switchingScheme) return false;
-                if (!_jobs.CommTriggerArmed) return false;
+                if (iniMode == "连续运行") return true;
+                if (iniMode == "触发拍照")
+                    return _jobs.yunxing || _jobs.HasPendingManualTrigger(slot);
+                if (_switchingScheme) return false;
                 if (!_jobs.HasPendingTrigger(slot)) return false;
+                if (_jobs.HasPendingManualTrigger(slot)) return true;
+                if (!_jobs.yunxing) return false;
+                if (!_jobs.CommTriggerArmed) return false;
                 return true;
             }
             // 非空的未知模式（如拼写变体）保持原行为：不处理该帧，但限流记日志便于发现
@@ -902,6 +919,13 @@ namespace WindowsFormsApplication1
             }
             lock (_cameraLock)
             {
+                // ★第91轮 P1：启动过程中被取消（停止按钮/关闭）时，锁内复查取消标志——
+                //   防止“Prepare 已通过前置检查 → 停止先执行完 → 这里又把取流开起来”的竞态。
+                if (System.Threading.Volatile.Read(ref _cancelRunStart) != 0 && !_jobs.yunxing)
+                {
+                    _logger.WriteLog("相机" + (camIndex + 1) + " 启动已被取消，放弃本次取流启动");
+                    return false;
+                }
                 // 等待期间该槽可能被关闭/重连/替换成另一台相机：必须比对"停流前那一台"的对象引用
                 // （与 ReconnectCameraSlot 同口径）。只查空/取流会让本次 StartGrabbing 作用到 50ms 内换上的新对象。
                 if (!ReferenceEquals(_cameraCtrl.Cameras[camIndex], camRef))

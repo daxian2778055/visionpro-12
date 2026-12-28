@@ -76,7 +76,7 @@ namespace WindowsFormsApplication1.Tests
         }
 
         [TestMethod]
-        public void 外部删除文件_索引淘汰时自动跳过不存在的条目()
+        public void 外部删除文件_跳过幽灵后剩余未达上限_不误删现有旧图()
         {
             DateTime now = new DateTime(2026, 12, 28, 12, 0, 0);
             string oldest = WriteFile("a.bmp", now.AddMinutes(-10));
@@ -85,10 +85,38 @@ namespace WindowsFormsApplication1.Tests
             var index = new SaveDirectoryIndex();
             Assert.IsNull(index.PickEvictionVictim(_dir, 5));   // 首次扫描建立索引（2 个文件）
 
-            File.Delete(oldest);                               // 外部删掉最旧条目，索引尚不知情
+            File.Delete(oldest);                               // 外部删掉最旧条目
 
-            string victim = index.PickEvictionVictim(_dir, 2);
-            Assert.AreEqual(second, victim, "队头 a.bmp 已不存在，应跳过并返回仍在磁盘上的 b.bmp");
+            // ★第91轮：跳过幽灵后实际只剩 1 个文件 < 上限 2，不应误删仍在盘上的 b.bmp
+            Assert.IsNull(index.PickEvictionVictim(_dir, 2),
+                "外部只删掉 a.bmp 后实际文件数为 1，未达上限 2，不得误淘汰 b.bmp");
+            // 上限降到 1 时 b.bmp 才是应淘汰的最旧图
+            Assert.AreEqual(second, index.PickEvictionVictim(_dir, 1));
+        }
+
+        [TestMethod]
+        public void 外部新增文件_目录修改时间变化触发重扫_超过上限仍能淘汰()
+        {
+            var index = new SaveDirectoryIndex();
+            Assert.IsNull(index.PickEvictionVictim(_dir, 5), "空目录首次扫描");
+
+            System.Threading.Thread.Sleep(30);   // 拉开目录修改时间，避免文件系统时钟粒度相同
+            string external = WriteFile("external.bmp", DateTime.Now);
+
+            // 不调用 Invalidate：索引应通过目录 LastWriteTime 变化感知外部拷贝并重扫
+            Assert.AreEqual(external, index.PickEvictionVictim(_dir, 1),
+                "外部拷入文件后目录已超上限 1，应重扫并淘汰该外部旧图");
+        }
+
+        [TestMethod]
+        public void 非法路径_Invalidate与查询均不抛异常()
+        {
+            var index = new SaveDirectoryIndex();
+            index.Invalidate(null);
+            index.Invalidate("");
+            index.Invalidate("bad\0path\\with:illegal");
+            Assert.IsNull(index.PickEvictionVictim("bad\0path\\with:illegal", 1));
+            index.NotifyWritten("bad\0path", "bad\0path\\x.bmp", false);
         }
 
         [TestMethod]
