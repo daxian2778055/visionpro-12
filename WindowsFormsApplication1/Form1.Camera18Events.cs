@@ -498,12 +498,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob2, item.filePath);
-                    if (_jobs.myjob2.trriger == 0)
-                    {
-                        _jobs.myjob2.trriger = 1;
-                        getrecord(_jobs.myjob2, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob2, item.filePath)) return;
                     trriger2_temp = 1;
                     ApplyReplayInterval(timer8, textBox9);
                     timer8.Enabled = true;
@@ -538,13 +533,8 @@ namespace WindowsFormsApplication1
                 if (item == null) return;
                 if (_jobs.yunxing == false)
                 {
-                    // ★运行中不覆盖回图：上一次 trriger==1 未消费完时 img 仍被 timer 重试使用
-                    SetReplayImg(_jobs.myjob2, item.filePath);
-                    if (_jobs.myjob2.trriger == 0)
-                    {
-                        _jobs.myjob2.trriger = 1;
-                        getrecord(_jobs.myjob2, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    // ★运行中不覆盖回图：上一次回图未消费完时 img 仍被使用；统一走原子入口
+                    if (!RequestReplay(_jobs.myjob2, item.filePath)) return;
                 }
             }
             catch { }
@@ -639,12 +629,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob3, item.filePath);
-                    if (_jobs.myjob3.trriger == 0)
-                    {
-                        _jobs.myjob3.trriger = 1;
-                        getrecord(_jobs.myjob3, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob3, item.filePath)) return;
                     trriger3_temp = 1;
                     ApplyReplayInterval(timer11, textBox11);
                     timer11.Enabled = true;
@@ -664,12 +649,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob4, item.filePath);
-                    if (_jobs.myjob4.trriger == 0)
-                    {
-                        _jobs.myjob4.trriger = 1;
-                        getrecord(_jobs.myjob4, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob4, item.filePath)) return;
                     trriger4_temp = 1;
                     ApplyReplayInterval(timer12, textBox16);
                     timer12.Enabled = true;
@@ -732,12 +712,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob3, item.filePath);
-                    if (_jobs.myjob3.trriger == 0)
-                    {
-                        _jobs.myjob3.trriger = 1;
-                        getrecord(_jobs.myjob3, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob3, item.filePath)) return;
                 }
             }
             catch { }
@@ -752,12 +727,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob4, item.filePath);
-                    if (_jobs.myjob4.trriger == 0)
-                    {
-                        _jobs.myjob4.trriger = 1;
-                        getrecord(_jobs.myjob4, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob4, item.filePath)) return;
                 }
             }
             catch { }

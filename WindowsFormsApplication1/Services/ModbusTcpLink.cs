@@ -74,6 +74,7 @@ namespace WindowsFormsApplication1
                     Client.DataFormat = dataFormat.Value;
                 Client.IsStringReverse = IsStringReverse;
                 Client.ConnectTimeOut = 3000;   // 2026-09-06：3 秒超时，防止同步建链阻塞 UI
+                Client.ReceiveTimeOut = 2000;   // ★第90轮 P1-2：2 秒读写超时，防止 PLC 断链/半开时读写挂死
                 OperateResult result = Client.ConnectServer();
                 _connected = result.IsSuccess;
                 return result;
@@ -118,6 +119,7 @@ namespace WindowsFormsApplication1
             try { Client.ConnectClose(); }
             catch { }
             Client.ConnectTimeOut = 3000;   // 2026-09-06：统一 3 秒超时
+            Client.ReceiveTimeOut = 2000;   // ★第90轮 P1-2：读写超时与建链一致，防止断链挂死
             try
             {
                 bool ok = Client.ConnectServer().IsSuccess;

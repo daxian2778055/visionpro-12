@@ -57,8 +57,8 @@ public class Myjob
         public int ok1;
         public int ng1;
         public double runtime;
-        /// <summary>★第86轮：本帧“拍照触发→出结果”端到端耗时(ms)。
-        /// 软件/通讯触发从触发登记时刻算起；硬件触发/连续运行从回帧时刻加曝光时间算起；离线回图从检测入口算起。</summary>
+        /// <summary>★第86轮/第88轮：界面显示的“采集+处理”耗时(ms)：本帧曝光时间 + 检测入口到结果生成的处理耗时。
+        /// 不含待检队列等待、令牌等待、触发前等待，口径与 VisionMaster 的采集+流程耗时一致，显示稳定。</summary>
         public double latencyMs;
         public int runcishu;
         public int en;
@@ -88,15 +88,14 @@ public class Myjob
         public bool modbustemp;
         public bool cuntu;
         public bool xuanran;
-        public bool IO;
         public FolderBrowserDialog dlg;
         public int IOyanshi;
         // ★第26轮#2：默认空串——守卫里 `job.state.Contains("相")` 在 InitializeJobManager 赋值前
         //   就可能被下拉框初始化触发，null 直接 NRE。
         public string state = "";
         public Stopwatch timewatch;
-        /// <summary>★第86轮：本帧“拍照触发→出结果”端到端耗时的整型毫秒值（= Math.Round(latencyMs)），
-        /// 用于监控超时判定(jiankongshijian)与“总:xxms”标签；精确小数见 latencyMs。</summary>
+        /// <summary>★第86轮/第88轮：本帧“触发/回帧→出结果”端到端总耗时的整型毫秒值（含排队等待），
+        /// 仅用于监控超时判定(jiankongshijian)/runcishu，不用于界面耗时展示（界面用 latencyMs）。</summary>
         public long time;
         public bool roi;
         public int changdu;

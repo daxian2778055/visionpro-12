@@ -423,12 +423,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob5, item.filePath);
-                    if (_jobs.myjob5.trriger == 0)
-                    {
-                        _jobs.myjob5.trriger = 1;
-                        getrecord(_jobs.myjob5, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob5, item.filePath)) return;
                     trriger5_temp = 1;
                     ApplyReplayInterval(timer13, textBox21);
                     timer13.Enabled = true;
@@ -448,12 +443,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob6, item.filePath);
-                    if (_jobs.myjob6.trriger == 0)
-                    {
-                        _jobs.myjob6.trriger = 1;
-                        getrecord(_jobs.myjob6, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob6, item.filePath)) return;
                     trriger6_temp = 1;
                     ApplyReplayInterval(timer14, textBox27);
                     timer14.Enabled = true;
@@ -473,12 +463,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob7, item.filePath);
-                    if (_jobs.myjob7.trriger == 0)
-                    {
-                        _jobs.myjob7.trriger = 1;
-                        getrecord(_jobs.myjob7, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob7, item.filePath)) return;
                     trriger7_temp = 1;
                     ApplyReplayInterval(timer15, textBox33);
                     timer15.Enabled = true;
@@ -498,12 +483,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob8, item.filePath);
-                    if (_jobs.myjob8.trriger == 0)
-                    {
-                        _jobs.myjob8.trriger = 1;
-                        getrecord(_jobs.myjob8, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob8, item.filePath)) return;
                     trriger8_temp = 1;
                     ApplyReplayInterval(timer16, textBox39);
                     timer16.Enabled = true;
@@ -567,13 +547,8 @@ namespace WindowsFormsApplication1
                 if (item == null) return;
                 if (_jobs.yunxing == false)
                 {
-                    // ★运行中不覆盖回图（未消费的 img 仍被 timer 重试使用）
-                    SetReplayImg(_jobs.myjob5, item.filePath);
-                    if (_jobs.myjob5.trriger == 0)
-                    {
-                        _jobs.myjob5.trriger = 1;
-                        getrecord(_jobs.myjob5, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    // ★运行中不覆盖回图（未消费的 img 仍被使用）；统一走原子回图入口
+                    if (!RequestReplay(_jobs.myjob5, item.filePath)) return;
                 }
             }
             catch { }
@@ -588,12 +563,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob6, item.filePath);
-                    if (_jobs.myjob6.trriger == 0)
-                    {
-                        _jobs.myjob6.trriger = 1;
-                        getrecord(_jobs.myjob6, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob6, item.filePath)) return;
                 }
             }
             catch { }
@@ -608,12 +578,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob7, item.filePath);
-                    if (_jobs.myjob7.trriger == 0)
-                    {
-                        _jobs.myjob7.trriger = 1;
-                        getrecord(_jobs.myjob7, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob7, item.filePath)) return;
                 }
             }
             catch { }
@@ -628,12 +593,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob8, item.filePath);
-                    if (_jobs.myjob8.trriger == 0)
-                    {
-                        _jobs.myjob8.trriger = 1;
-                        getrecord(_jobs.myjob8, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob8, item.filePath)) return;
                 }
             }
             catch { }
@@ -1889,7 +1849,7 @@ namespace WindowsFormsApplication1
                 _rawHasFrame[slot] = false;
                 _rawFallbackActive[slot] = false;
                 _rawResultText[slot] = null;
-                System.Threading.Volatile.Write(ref _rawTextRefreshPending[slot], 0);
+                System.Threading.Volatile.Write(ref _rawTextDirty[slot], 0);
                 if (_rawResultLabel[slot] != null && !_rawResultLabel[slot].IsDisposed)
                 {
                     _rawResultLabel[slot].Text = "相机" + (slot + 1);
@@ -1912,12 +1872,18 @@ namespace WindowsFormsApplication1
                     try { _cogDisplay[slot].Record = null; } catch { }
                     _cogDisplay[slot].Invalidate();
                 }
+                // ★第89轮 P0-2/P0-3：换 block 前清该路在途触发与旧队列帧，
+                //   防止切型前攒下的旧图/旧触发直接跑新流程并输出结果。
+                try { _jobs.ClearCommTriggerPending(slot); } catch { }
+                DrainPendingFramesForSlot(slot);
+                // ★第90轮 P1-2：换流程推进执行代次，旧 block 的在途异步任务（结果/IO/存图/自动曝光）全部作废
+                AdvanceExecutionEpoch();
                 _jobs.Myjobs[slot].block = newBlock;
                 return true;
             }
             finally
             {
-                if (!wasPaused) _inspectionLifecycle.Resume();
+                if (!wasPaused) ResumeInspectionAfterPurge();
             }
         }
 
@@ -2549,6 +2515,34 @@ namespace WindowsFormsApplication1
         Dictionary<string, ICogTool> tools12 = new Dictionary<string, ICogTool>();
         void gongjukuai(string camere, string jieguo)
         {
+            // ★第90轮 P1-5：block.Tools/Outputs 遍历属 VisionPro COM 访问，必须与同路 block.Run 串行。
+            //   原实现从后台 this.Invoke 直接遍历 Tools，可能与检测线程下一帧 block.Run 并发。
+            //   现先在后台线程占用该路 recordBusy（有限等待），Invoke 完成 UI 更新后再释放；
+            //   拿不到令牌则放弃本次工具记录并限流留痕，绝不并发访问 COM。
+            int gjSlot;
+            if (!int.TryParse(camere, out gjSlot) || gjSlot < 1 || gjSlot > 12) return;
+            Myjob gjJob = _jobs.Myjobs[gjSlot - 1];
+            if (gjJob == null) return;
+            bool gjClaimed = false;
+            for (int waitMs = 0; waitMs < 1000; waitMs += 20)
+            {
+                if (System.Threading.Interlocked.CompareExchange(ref gjJob.recordBusy, 1, 0) == 0)
+                {
+                    gjClaimed = true;
+                    break;
+                }
+                if (_disposingFlag || _switchingScheme || !_jobs.yunxing) break;
+                try { System.Threading.Thread.Sleep(20); } catch { break; }
+            }
+            if (!gjClaimed)
+            {
+                WindowsFormsApplication1.Core.Logging.RateLimitedLog.ThrottledMessage(
+                    "gongjukuai-busy-" + gjSlot, m => _logger.WriteLog(m),
+                    "相机" + gjSlot + " 工具记录跳过：检测持续占用中，未能取得安全访问权", 5000);
+                return;
+            }
+            try
+            {
             CogToolBlock block_temp;
             int youwu = 0;
             this.Invoke(new Action(() =>
@@ -4577,6 +4571,11 @@ namespace WindowsFormsApplication1
                 
                 }
             }));
+            }
+            finally
+            {
+                System.Threading.Volatile.Write(ref gjJob.recordBusy, 0);
+            }
         }
         private void combdrop(ComboBox combox, CogToolBlock blk, Dictionary<string, ICogTool> dic)
         {

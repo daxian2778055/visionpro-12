@@ -51,6 +51,8 @@ namespace WindowsFormsApplication1
 
         /// <summary>相机软触发回调：由 Form1 接线到其 TriggerSoftwareCamera（触发逻辑涉及相机抓取态判断，留在 Form1）。</summary>
         public Func<int, int> TriggerSoftwareCallback;
+        /// <summary>★第89轮 P0-2：通讯触发总门（切型/暂停/未运行时为 true），由 Form1 注入。</summary>
+        public Func<bool> CommTriggerGateClosed;
 
         private readonly CameraController _cameraCtrl;
         private readonly LoggingService _logger;
@@ -170,6 +172,13 @@ namespace WindowsFormsApplication1
             if (JobManager == null || cameraIndex < 0 || cameraIndex >= 12) return;
             if (JobManager.JobCount <= cameraIndex || job == null || job.en != 1) return;
             if (!CommTriggerHelper.CheckTriggerCondition(selection, mode, val1, val2)) return;
+            // ★第89轮 P0-2：切型/暂停/未运行时整条通讯触发（含连续模式带参数）一律不收，
+            //   否则连续模式会绕过 SendSoftwareTrigger 直接暂存参数到下一帧，或暂停期积压旧触发。
+            var gate = CommTriggerGateClosed;
+            if (gate != null)
+            {
+                try { if (gate()) return; } catch { }
+            }
             if (_cameraCtrl.Cameras[cameraIndex] == null || !CommTriggerArmed) return;
             int result = RequestTrigger(cameraIndex, new KeyValuePair<string, string>(inputKey, selection), source);
             if (result != MyCamera.MV_OK)

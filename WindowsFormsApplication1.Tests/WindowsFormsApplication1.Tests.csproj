@@ -81,6 +81,9 @@
     <!-- RenderCostMeter：★第56轮 单次耗时实测累加器（裁决自身 / record 显示 / 原图显示三张表），
          窗口滚动 + 无锁，用来回答"限频会不会反过来加重负荷"以及"每路应得间隔是否真有余量" -->
     <Compile Include="..\WindowsFormsApplication1\RenderCostMeter.cs" Link="Linked\RenderCostMeter.cs" />
+    <!-- SaveDirectoryIndex：★第90轮 P1-3 存图目录内存索引（惰性全量扫描一次 + 队尾追加/队头淘汰），
+         纯 BCL、零 Cognex 依赖，替换每张图的全目录枚举与逐文件取时间 -->
+    <Compile Include="..\WindowsFormsApplication1\Core\Storage\SaveDirectoryIndex.cs" Link="Linked\SaveDirectoryIndex.cs" />
 
     <!-- ★ch:CRC-16：Modbus.cs 整文件链接，用独立教科书参考实现交叉验证 GetCRC16（不改写生产、不复制实现） -->
     <Compile Include="..\WindowsFormsApplication1\Modbus.cs" Link="Linked\Modbus.cs" />

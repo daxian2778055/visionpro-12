@@ -27,6 +27,7 @@ using Cognex.VisionPro.CalibFix;
 using System.Globalization;
 using WindowsFormsApplication1.Core.Camera;
 using WindowsFormsApplication1.Core.Infrastructure;
+using WindowsFormsApplication1.Core.Storage;
 
 
 namespace WindowsFormsApplication1
@@ -1438,62 +1439,57 @@ namespace WindowsFormsApplication1
             try { SafeBeginInvoke(new Action(() => { try { label133.Text = txt; } catch { } })); } catch { }
         }
 
-        private void cuntu_fangfa(CogImageFileBMP cogbmp, int FileLength, int JobNumber, string Jobpath, string cuowuma, string temptime, ICogImage cogimage)
+        // ★第90轮 P1-3：存图目录内存索引（替代每张图全目录枚举 + 逐文件取 LastWriteTime）。
+        //   首次访问目录惰性扫描一次，之后只在队尾追加/队头淘汰；跨日由 Form1 统一 Clear。
+        private readonly SaveDirectoryIndex _saveDirIndex = new SaveDirectoryIndex();
+
+        private void cuntu_fangfa(CogImageFileBMP cogbmp, int JobNumber, string Jobpath, string cuowuma,
+            string temptime, ICogImage cogimage, bool unlimited, string dayFolder)
         {
             // 2026-09-06：cogbmp 是 myjob.Cogbmp 共享实例，多帧 Task 并发会 Open/Append/Close 冲突。
             // 改为每次调用新建本地 writer，避免写方竞争。保留参数以兼容旧调用点。
+            string dir = Jobpath + dayFolder;
             try
             {
                 string[] time111 = temptime.Split(':');
                 int ttt1 = int.Parse(time111[0] + time111[1] + time111[2]);
-                string dir = Jobpath + day1;
                 if (!Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);   // 原目录缺失时 GetFileSystemEntries/Open 直接抛→整段被吞
+                    Directory.CreateDirectory(dir);   // 原目录缺失时枚举/Open 直接抛→整段被吞
                 string stem = SafeNamePart(cuowuma) + ttt1 + "#" + JobNumber;
                 string fullName = dir + "\\" + stem + ".bmp";
                 for (int seq = 1; File.Exists(fullName) && seq <= 999; seq++)
                     fullName = dir + "\\" + stem + "+" + seq + ".bmp";
-                using (var writer = new CogImageFileBMP())
+                if (!unlimited)
                 {
-                    if (FileLength < zhangshu || cuntu == 1)
+                    // ★第90轮 P1-3：用内存索引判满与取最旧图，不再每张图全目录扫描。
+                    //   阈值与原“FileLength < zhangshu”比较口径一致：int 文件数 < zhangshu 等价于
+                    //   文件数 < ceil(zhangshu)；zhangshu<=0 时与原来一样每次都尝试淘汰最旧。
+                    int maxFiles = (int)Math.Ceiling(zhangshu);
+                    if (maxFiles < 0) maxFiles = 0;
+                    string victim = _saveDirIndex.PickEvictionVictim(dir, maxFiles);
+                    if (victim != null)
                     {
-                        // _jobs.myjob3.number = 1;
-                        writer.Open(fullName, CogImageFileModeConstants.Write);
-                        writer.Append(cogimage);
-                    }
-                    else
-                    {
-
-                        double dt2 = 0;
-                        double dt3 = 0;
-                        string ffff = "f";
-                        DateTime dt1;
-                        foreach (string f in Directory.GetFileSystemEntries(dir))
+                        try { File.Delete(victim); }
+                        catch
                         {
-                            if (File.Exists(f))
-                            {
-                                // ★ 2026-09-12：用"最后写入时间"替代"创建时间"定位最旧图。
-                                //   CreationTime 在部分文件系统/首次写入后才生成，容易被复制或临时创建时间误导而删错；
-                                //   LastWriteTime 反映真实存图时刻，作为"最旧图应被淘汰"判据更准。纯读操作，低风险。
-                                dt1 = Directory.GetLastWriteTime(f);
-                                dt2 = DateTime.Now.Subtract(dt1).TotalMinutes;
-                                if (dt2 > dt3)
-                                {
-                                    dt3 = dt2;
-                                    ffff = f;
-                                }
-                            }
+                            // 删除失败（占用/无权限）：索引里已移除该条目，必须失效重扫，
+                            // 否则下次计数偏小；异常继续上抛走统一的存图失败告警。
+                            _saveDirIndex.Invalidate(dir);
+                            throw;
                         }
-                        //如果有子文件删除文件
-                        if (ffff != "f")
-                            File.Delete(ffff);
-                        writer.Open(fullName, CogImageFileModeConstants.Write);
-                        writer.Append(cogimage);
                     }
                 }
+                using (var writer = new CogImageFileBMP())
+                {
+                    writer.Open(fullName, CogImageFileModeConstants.Write);
+                    writer.Append(cogimage);
+                }
+                _saveDirIndex.NotifyWritten(dir, fullName, unlimited);
             }
             catch (Exception ex)
             {
+                // 写入/打开中途失败可能留下半成品或删除了旧图，索引与磁盘可能不一致→下次重扫一次。
+                _saveDirIndex.Invalidate(dir);
                 NoteSaveImageFailure(ex, Jobpath, cuowuma);
             }
         }
@@ -1515,10 +1511,17 @@ namespace WindowsFormsApplication1
                 { _logger.WriteLog(ex.Message + "图片显示" + jobhao); };
             });
         }
+        // ★第90轮 P1-5：检测线程不直读 UI 控件——曝光文本框文本快照（UI 线程 TextChanged 维护）
+        //   与转盘夹具号快照（UI/检测线程通过 Volatile 读写，UI 仅异步回显控件）。
+        private readonly string[] _exposureTextSnapshot = new string[12];
+        private int _zhuanpanJiajuValue = 1;
         private void numericUpDown3_ValueChanged(object sender, EventArgs e)
         {
             try
             {
+                // UI 线程自己改值（含检测线程通过 SafeBeginInvoke 回写）时同步快照；
+                // 检测线程已在置快照后异步回写控件，这里重复赋同值无副作用。
+                _zhuanpanJiajuValue = decimal.ToInt32(numericUpDown3.Value);
                 if (_jobs.yunxing == false)
                     _jobs.myjob1.block.Inputs["jiajuhao"].Value = numericUpDown3.Value;
             }
@@ -1853,8 +1856,10 @@ namespace WindowsFormsApplication1
         private readonly Size[] _rawPreviewSize = new Size[12];
         private readonly bool[] _rawFirstFrameLogged = new bool[12];
         private readonly int[] _rawLastEnqueueTick = new int[12];
-        // ★第86轮：原图结果文字 UI 刷新在途标志（每路至多1个BeginInvoke在途，最新快照覆盖，不按时间节流）。
-        private readonly int[] _rawTextRefreshPending = new int[12];
+        // ★第88轮：原图结果文字刷新改为“脏标记 + UI_monitor 统一刷新”（约10Hz，每路最小间隔100ms），
+        //   检测线程每帧只写快照并置脏，不再每帧 BeginInvoke 重绘标签，避免12路连续运行时UI线程CPU飙升。
+        private readonly int[] _rawTextDirty = new int[12];
+        private readonly int[] _rawLastLabelRefreshTick = new int[12];
         private readonly bool[] _rawFallbackActive = new bool[12];
         private readonly bool[] _rawHasFrame = new bool[12];
         // ch:第79轮：原图模式跳过了每帧 CreateLastRunRecord；切回结果时若没有新检测，ActiveX 里可能
@@ -1871,6 +1876,8 @@ namespace WindowsFormsApplication1
         //   因此同一槽位不会并发进入 BuildRawPreviewBitmap；避免每帧在 LOH 上反复分配目标缓冲。
         private readonly byte[][] _rawSrcRowBuffers = new byte[12][];
         private readonly byte[][] _rawDstBuffers = new byte[12][];
+        // ★第90轮 P1-5：原图缩放的“目标列 → 源列”映射表（按路复用，随预览宽度增长）。
+        private readonly int[][] _rawXMapBuffers = new int[12][];
         private const int RawDisplayIntervalMs = 100; // 与正泰一致：每路最多 10fps 预览，首帧不受限
         private EventHandler[] _cameraDoubleClickHandlers;
         private volatile int _activeRoiEditSlot = -1;
@@ -2145,28 +2152,35 @@ namespace WindowsFormsApplication1
                         dstBuf = new byte[dstBytes];
                         _rawDstBuffers[slot] = dstBuf;
                     }
-                    // ch:目标初始化为背景色；灰度输出 B/G/R 三通道同值，不依赖源索引调色板。
-                    for (int i = 0; i + 2 < dstBytes; i += 3)
+                    // ★第90轮 P1-5：不再整图填背景色——每行有效像素（dw*3 字节）都会被覆盖，
+                    //   只需在写每行时补齐行尾对齐 padding；同时预计算水平源坐标映射表，
+                    //   避免逐像素浮点乘除与边界判断（高帧率 12 路时是主要 CPU 热点之一）。
+                    int[] xMap = _rawXMapBuffers[slot];
+                    if (xMap == null || xMap.Length < dw)
                     {
-                        dstBuf[i] = 60;
-                        dstBuf[i + 1] = 60;
-                        dstBuf[i + 2] = 60;
+                        xMap = new int[dw];
+                        _rawXMapBuffers[slot] = xMap;
                     }
                     double sx = sw / (double)dw;
+                    for (int x = 0; x < dw; x++)
+                    {
+                        int srcX = (int)((x + 0.5) * sx);
+                        if (srcX < 0) srcX = 0;
+                        else if (srcX >= sw) srcX = sw - 1;
+                        xMap[x] = srcX;
+                    }
                     double sy = sh / (double)dh;
                     for (int y = 0; y < dh; y++)
                     {
                         int srcY = (int)((y + 0.5) * sy);
                         if (srcY < 0) srcY = 0;
-                        if (srcY >= sh) srcY = sh - 1;
+                        else if (srcY >= sh) srcY = sh - 1;
                         IntPtr srcRowPtr = IntPtr.Add(sd.Scan0, srcY * srcStride);
                         Marshal.Copy(srcRowPtr, srcRow, 0, srcRowBytes);
                         int dstRow = y * dstStride;
                         for (int x = 0; x < dw; x++)
                         {
-                            int srcX = (int)((x + 0.5) * sx);
-                            if (srcX < 0) srcX = 0;
-                            if (srcX >= sw) srcX = sw - 1;
+                            int srcX = xMap[x];
                             int di = dstRow + x * 3;
                             if (mono)
                             {
@@ -2182,6 +2196,11 @@ namespace WindowsFormsApplication1
                                 dstBuf[di + 1] = srcRow[si + 1];
                                 dstBuf[di + 2] = srcRow[si + 2];
                             }
+                        }
+                        // 行尾对齐 padding 只写一次（有效像素区已全量覆盖）
+                        for (int p = dstRow + dw * 3; p < dstRow + dstStride; p++)
+                        {
+                            dstBuf[p] = 60;
                         }
                     }
                     Marshal.Copy(dstBuf, 0, dd.Scan0, dstBytes);
@@ -2204,29 +2223,38 @@ namespace WindowsFormsApplication1
             }
         }
 
-        /// <summary>★第86轮：原图模式结果/耗时文字刷新彻底与图片渲染解耦。
-        /// 每个检测结果都更新快照，并按“每路至多1个UI刷新委托在途”合并投递（UI取走时先清标志再读最新快照），
-        /// 不再按200ms/5fps限流，也不依赖图片是否获准渲染/_renderBusy/原图10fps节拍。</summary>
+        /// <summary>★第86轮/第88轮：原图模式结果/耗时文字刷新彻底与图片渲染解耦。
+        /// 检测线程每帧只更新快照并置脏标记；由 UI_monitor 在 UI 线程每路最多约10Hz（间隔100ms）刷新标签，
+        /// 不依赖图片是否获准渲染/_renderBusy/原图10fps节拍，也不产生每帧BeginInvoke与重绘。</summary>
         private void UpdateRawResultText(int slot, string output1, string output3, double latencyMs)
         {
             if (slot < 0 || slot >= 12 || !Volatile.Read(ref _rawDisplayEnabled[slot])) return;
             // 先保存结果：首帧 ShowRawFrame 可能晚于检测结束才执行，上屏时直接读这份最新文本。
             SetRawResultSnapshot(slot, output1, output3, latencyMs);
-            if (IsDisposed || Disposing || !IsHandleCreated) return;
-            // 已有在途刷新则只需覆盖快照，由在途委托读取最新值（latest-wins），避免消息队列积压。
-            if (System.Threading.Interlocked.Exchange(ref _rawTextRefreshPending[slot], 1) != 0) return;
-            if (!TryBeginInvoke(() => RefreshRawResultLabel(slot)))
-                Volatile.Write(ref _rawTextRefreshPending[slot], 0);
+            Volatile.Write(ref _rawTextDirty[slot], 1);
+        }
+
+        /// <summary>★第88轮：UI 线程（UI_monitor 标签相位）批量刷新所有脏标记的原图结果标签。
+        /// 每路最小刷新间隔 100ms（约10Hz），与 1224 版 5fps 相比仍更流畅，但相比每检测帧刷新大幅降低CPU。</summary>
+        private void RefreshDirtyRawResultLabels()
+        {
+            int now = Environment.TickCount;
+            for (int slot = 0; slot < 12; slot++)
+            {
+                if (Volatile.Read(ref _rawTextDirty[slot]) == 0) continue;
+                int last = _rawLastLabelRefreshTick[slot];
+                if (last != 0 && unchecked(now - last) < 100) continue;   // 留脏，下一个 UI 周期再刷
+                Volatile.Write(ref _rawTextDirty[slot], 0);
+                _rawLastLabelRefreshTick[slot] = now;
+                RefreshRawResultLabel(slot);
+            }
         }
 
         private void RefreshRawResultLabel(int slot)
         {
-            // 先清在途标志再读最新快照：读取期间新到结果会立刻再安排一次刷新，不会丢最新文本。
-            if (slot >= 0 && slot < 12)
-                Volatile.Write(ref _rawTextRefreshPending[slot], 0);
             if (slot < 0 || slot >= 12) return;
             var label = _rawResultLabel[slot];
-            if (label == null || label.IsDisposed) return;
+            if (label == null || label.IsDisposed || !label.Visible) return;
             string text = _rawResultText[slot];
             if (!string.IsNullOrEmpty(text) && !string.Equals(label.Text, text)) label.Text = text;
             Color color = Color.FromArgb(Volatile.Read(ref _rawResultArgb[slot]));
@@ -2573,7 +2601,7 @@ namespace WindowsFormsApplication1
                 _rawFallbackActive[i] = false;
                 _rawResultText[i] = null;
                 _rawLastEnqueueTick[i] = 0;
-                System.Threading.Volatile.Write(ref _rawTextRefreshPending[i], 0);
+                System.Threading.Volatile.Write(ref _rawTextDirty[i], 0);
                 _rawSrcRowBuffers[i] = null;
                 _rawDstBuffers[i] = null;
                 var pb = _rawBox[i];

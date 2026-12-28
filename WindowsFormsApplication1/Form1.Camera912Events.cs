@@ -202,12 +202,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob9, item.filePath);
-                    if (_jobs.myjob9.trriger == 0)
-                    {
-                        _jobs.myjob9.trriger = 1;
-                        getrecord(_jobs.myjob9, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob9, item.filePath)) return;
                     trriger9_temp = 1;
                     ApplyReplayInterval(timer9, textBox42);
                     timer9.Enabled = true;
@@ -274,12 +269,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob10, item.filePath);
-                    if (_jobs.myjob10.trriger == 0)
-                    {
-                        _jobs.myjob10.trriger = 1;
-                        getrecord(_jobs.myjob10, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob10, item.filePath)) return;
                     trriger10_temp = 1;
                     ApplyReplayInterval(timer18, textBox45);
                     timer18.Enabled = true;
@@ -346,12 +336,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob11, item.filePath);
-                    if (_jobs.myjob11.trriger == 0)
-                    {
-                        _jobs.myjob11.trriger = 1;
-                        getrecord(_jobs.myjob11, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob11, item.filePath)) return;
                     trriger11_temp = 1;
                     ApplyReplayInterval(timer19, textBox48);
                     timer19.Enabled = true;
@@ -418,12 +403,7 @@ namespace WindowsFormsApplication1
                 }
                 else
                 {
-                    SetReplayImg(_jobs.myjob12, item.filePath);
-                    if (_jobs.myjob12.trriger == 0)
-                    {
-                        _jobs.myjob12.trriger = 1;
-                        getrecord(_jobs.myjob12, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob12, item.filePath)) return;
                     trriger12_temp = 1;
                     ApplyReplayInterval(timer20, textBox51);
                     timer20.Enabled = true;
@@ -988,13 +968,8 @@ namespace WindowsFormsApplication1
                 if (item == null) return;
                 if (_jobs.yunxing == false)
                 {
-                    // ★运行中不覆盖回图（未消费的 img 仍被 timer 重试使用）
-                    SetReplayImg(_jobs.myjob9, item.filePath);
-                    if (_jobs.myjob9.trriger == 0)
-                    {
-                        _jobs.myjob9.trriger = 1;
-                        getrecord(_jobs.myjob9, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    // ★运行中不覆盖回图（未消费的 img 仍被使用）；统一走原子回图入口
+                    if (!RequestReplay(_jobs.myjob9, item.filePath)) return;
                 }
             }
             catch { }
@@ -1009,12 +984,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob10, item.filePath);
-                    if (_jobs.myjob10.trriger == 0)
-                    {
-                        _jobs.myjob10.trriger = 1;
-                        getrecord(_jobs.myjob10, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob10, item.filePath)) return;
                 }
             }
             catch { }
@@ -1029,12 +999,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob11, item.filePath);
-                    if (_jobs.myjob11.trriger == 0)
-                    {
-                        _jobs.myjob11.trriger = 1;
-                        getrecord(_jobs.myjob11, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob11, item.filePath)) return;
                 }
             }
             catch { }
@@ -1049,12 +1014,7 @@ namespace WindowsFormsApplication1
                 if (_jobs.yunxing == false)
                 {
                     // ★运行中不覆盖回图（同上）
-                    SetReplayImg(_jobs.myjob12, item.filePath);
-                    if (_jobs.myjob12.trriger == 0)
-                    {
-                        _jobs.myjob12.trriger = 1;
-                        getrecord(_jobs.myjob12, default(System.Collections.Generic.KeyValuePair<string, string>));
-                    }
+                    if (!RequestReplay(_jobs.myjob12, item.filePath)) return;
                 }
             }
             catch { }

@@ -214,20 +214,6 @@ namespace WindowsFormsApplication1
         /// <summary>★第72轮：无协议触发失败日志限流时戳（按路）。</summary>
         private readonly int[] _noProtoTriggerFailLogTick = new int[12];
 
-        /// <summary>★第72轮：停止态收到通讯触发时的说明日志（10s/路限流）——
-        /// 相机确实会拍，但因未点“运行”，总门不放行，不会进入检测/输出。</summary>
-        private void LogCommTriggerWhileIdle(int cameraIndex)
-        {
-            if (cameraIndex < 0 || cameraIndex >= _commIdleTriggerLogTick.Length) return;
-            int now = Environment.TickCount;
-            if (unchecked(now - _commIdleTriggerLogTick[cameraIndex]) < 10000) return;
-            _commIdleTriggerLogTick[cameraIndex] = now;
-            _logger.WriteLog("相机" + (cameraIndex + 1) + " 通讯触发（停止态）：已拍照显示，但不进入检测——"
-                + "需要检测请点“运行”（10 秒内不重复）");
-        }
-
-        private readonly int[] _commIdleTriggerLogTick = new int[12];
-
         /// <summary>记录一次软触发被拒原因并返回 -1（供 SendSoftwareTrigger 各门控统一使用）。</summary>
         private int RejectSoftTrigger(int cameraIndex, string reason)        {
             if (cameraIndex >= 0 && cameraIndex < _triggerRejectLogTick.Length)
@@ -246,6 +232,12 @@ namespace WindowsFormsApplication1
         {
             if (cameraIndex < 0 || cameraIndex >= 12)
                 return -1;
+            // ★第89轮 P0-2：无条件拒绝门（不依赖 CommTriggerArmed）：暂停/切型期间绝不允许真实下发软触发，
+            //   避免回帧被暂停回调丢弃、pending 却继续登记导致后续触发与图像 FIFO 错配。
+            if (_switchingScheme)
+                return RejectSoftTrigger(cameraIndex, "方案切换中，禁止触发");
+            if (_inspectionLifecycle.IsPaused)
+                return RejectSoftTrigger(cameraIndex, "检测暂停中（保存/切型/停采），禁止触发");
             if (_cameraCtrl.Cameras[cameraIndex] == null)
                 return RejectSoftTrigger(cameraIndex, "相机未打开/未连接（相机对象为空）");
             // ★ 2026-09-13：触发回帧恢复进行中(含"恢复未完成待重试")禁止该路新触发。
@@ -257,14 +249,13 @@ namespace WindowsFormsApplication1
             string trigMode = NormalizeTriggerMode(_jobs.Myjobs[cameraIndex].triggerMode);
             if (IsCommTriggerMode(trigMode))
             {
-                // ★第72轮根因修复：武装门控原来不分运行态，导致“停止态用串口/通讯触发”永远被拒（-1），
-                //   而手动软触发（触发拍照模式）在停止态可以拍——现场因此表现为“软触发可以、通讯触发不行”。
-                //   现在与手动软触发对齐：只有“运行中/切方案中”才要求已武装（防启动瞬间与切型期间的旧触发）；
-                //   停止态放行，相机正常拍图并显示，但因总门（yunxing/yun）不满足不会进入检测。
-                if (!_jobs.CommTriggerArmed && (_jobs.yunxing || _switchingScheme))
+                // ★第90轮 P2：统一“停止态通讯触发不计数/回调拒收”语义。
+                //   原实现停止态放行通讯触发：相机拍图→回调 m_nFrames+1→入队→GetRecordCore 总门拒绝→计为漏帧且不显示；
+                //   既污染接收计数又误导为丢帧。现直接拒绝下发，且回调侧同样要求运行中+已武装。
+                if (!_jobs.yunxing)
+                    return RejectSoftTrigger(cameraIndex, "停止态（未点运行）不支持通讯触发；请先运行，或手动回图查看历史图");
+                if (!_jobs.CommTriggerArmed)
                     return RejectSoftTrigger(cameraIndex, "检测未武装：仍在启动运行或方案切换中");
-                if (!_jobs.CommTriggerArmed && !_jobs.yunxing && !_switchingScheme)
-                    LogCommTriggerWhileIdle(cameraIndex);
             }
             // ★ 相机未开始采集时不能发 TriggerSoftware，否则返回 80000106
             if (!IsCameraGrabbing(cameraIndex))
@@ -333,10 +324,10 @@ namespace WindowsFormsApplication1
                 return true;
             if (mode == "通讯触发")
             {
-                // ★第72轮：停止态（未点运行）允许通讯触发的帧进入回调显示，与手动软触发一致；
-                //   运行中/切方案中仍要求已武装，防启动瞬间与切型期间的旧帧进入检测。
-                if ((_jobs.yunxing || _switchingScheme) && !_jobs.CommTriggerArmed)
-                    return false;
+                // ★第90轮 P2：停止态/切型中/未武装一律回调拒收——原实现停止态放行只增加接收计数，
+                //   进入 GetRecordCore 又被总门拒绝，白白抬高漏帧数。
+                if (!_jobs.yunxing || _switchingScheme) return false;
+                if (!_jobs.CommTriggerArmed) return false;
                 if (!_jobs.HasPendingTrigger(slot)) return false;
                 return true;
             }
@@ -364,7 +355,8 @@ namespace WindowsFormsApplication1
                     _logger.WriteLog("相机" + (slot + 1) + " 触发模式内部值为空，已从 ini 回填 [" + iniMode + "]");
                 }
                 if (iniMode == "连续运行" || iniMode == "触发拍照") return true;
-                if ((_jobs.yunxing || _switchingScheme) && !_jobs.CommTriggerArmed) return false;
+                if (!_jobs.yunxing || _switchingScheme) return false;
+                if (!_jobs.CommTriggerArmed) return false;
                 if (!_jobs.HasPendingTrigger(slot)) return false;
                 return true;
             }
@@ -952,6 +944,8 @@ namespace WindowsFormsApplication1
                 //   这里以"启动取流时刻"为基线并显式置 _contFrameBaselineSet，此后 15s 无帧即可触发自愈。
                 System.Threading.Volatile.Write(ref _contFrameLastMs[camIndex], Environment.TickCount);
                 System.Threading.Volatile.Write(ref _contFrameBaselineSet[camIndex], 1);   // 0 只是合法 tick，不再兼任“未建立基线”哨兵
+                // ★第89轮 P0-3：任何成功开流（运行启动/手动开始采集/自动恢复）都清除人工停采标志
+                System.Threading.Volatile.Write(ref _manualGrabStopped[camIndex], 0);
             }
             if (clearCommPending)
             {

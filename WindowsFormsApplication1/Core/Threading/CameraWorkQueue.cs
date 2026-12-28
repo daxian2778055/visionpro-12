@@ -23,15 +23,24 @@ namespace WindowsFormsApplication1.Core.Threading
         private readonly Thread _worker;
         private readonly string _name;
         private readonly Action<string> _logSink;
+        private readonly bool _criticalOnFull;
+        private readonly string _taskKind;
+        private long _droppedCount;
         private volatile bool _disposed;
         // ★D：入队失败标志与 _disposed 分离。只有 Dispose() 才置 _disposed；
         // 若 Enqueue 内部异常（理论罕见）只置 _enqueueFailed，避免绕过 Dispose 的 CompleteAdding/Join 导致 worker 线程不回收。
         private volatile bool _enqueueFailed;
 
-        public CameraWorkQueue(string name, int capacity = 4, Action<string> logSink = null)
+        /// <summary>★第90轮 P1-2：队列满丢弃任务的累计计数（供诊断/测试，不再静默丢）。</summary>
+        public long DroppedCount { get { return Interlocked.Read(ref _droppedCount); } }
+
+        public CameraWorkQueue(string name, int capacity = 4, Action<string> logSink = null,
+            bool criticalOnFull = false, string taskKind = "IO/PLC")
         {
             _name = name;
             _logSink = logSink;
+            _criticalOnFull = criticalOnFull;
+            _taskKind = string.IsNullOrEmpty(taskKind) ? "IO/PLC" : taskKind;
             _queue = new BlockingCollection<Action>(new ConcurrentQueue<Action>(), Math.Max(1, capacity));
             _worker = new Thread(WorkerLoop)
             {
@@ -52,8 +61,11 @@ namespace WindowsFormsApplication1.Core.Threading
                 Action oldest;
                 if (_queue.TryTake(out oldest, 0))
                 {
-                    RateLimitedLog.ThrottledMessage("[CamWork-" + _name + "] 队列满，丢最旧(含本次入队前 1 条)IO/PLC 任务",
-                        _logSink, "IO/PLC 任务因队列满载被丢弃", 5000);
+                    long dropped = Interlocked.Increment(ref _droppedCount);
+                    // ★第90轮 P1-2：满员丢弃必须带累计计数与类别；结果队列/关键任务加【严重】标识便于现场检索。
+                    string level = _criticalOnFull ? "【严重】" : "";
+                    RateLimitedLog.ThrottledMessage("[CamWork-drop-" + _name + "] 队列满，丢最旧(含本次入队前 1 条)任务",
+                        _logSink, level + "[CamWork-" + _name + "]" + _taskKind + "队列满，丢最旧任务（累计丢弃" + dropped + "条）", 5000);
                     _queue.TryAdd(work);
                 }
             }

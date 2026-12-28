@@ -201,9 +201,12 @@ namespace WindowsFormsApplication1.Core.Camera
         }
 
         /// <summary>其他黑白格式转为 Mono8。与 Form1.ConvertToMono8 等价。</summary>
-        public static Int32 ConvertToMono8(MyCamera device, IntPtr pInData, IntPtr pOutData, ushort nHeight, ushort nWidth, MyCamera.MvGvspPixelType nPixelType)
+        /// <summary>★第89轮 P0-4：源长度必须由调用方传真实帧长度 pFrameInfo.nFrameLen（打包格式按位深字段算会偏小），
+        /// 目标容量必须传实际分配大小（原实现写死 width*height*3，调用方只分配 Mono8 所需，存在越界写风险）。</summary>
+        public static Int32 ConvertToMono8(MyCamera device, IntPtr pInData, IntPtr pOutData, ushort nHeight, ushort nWidth,
+            MyCamera.MvGvspPixelType nPixelType, uint nSrcDataLen, uint nDstBufferSize)
         {
-            if (IntPtr.Zero == pInData || IntPtr.Zero == pOutData)
+            if (IntPtr.Zero == pInData || IntPtr.Zero == pOutData || nSrcDataLen == 0 || nDstBufferSize == 0)
             {
                 return MyCamera.MV_E_PARAMETER;
             }
@@ -220,12 +223,10 @@ namespace WindowsFormsApplication1.Core.Camera
             stPixelConvertParam.nWidth = nWidth;//图像宽度
             stPixelConvertParam.nHeight = nHeight;//图像高度
             stPixelConvertParam.enSrcPixelType = nPixelType;//源数据的格式
-            stPixelConvertParam.nSrcDataLen = (uint)(nWidth * nHeight * ((((uint)nPixelType) >> 16) & 0x00ff) >> 3);
-
-            stPixelConvertParam.nDstBufferSize = (uint)(nWidth * nHeight * ((((uint)MyCamera.MvGvspPixelType.PixelType_Gvsp_RGB8_Packed) >> 16) & 0x00ff) >> 3);
+            stPixelConvertParam.nSrcDataLen = nSrcDataLen;
             stPixelConvertParam.pDstBuffer = pOutData;//转换后的数据
             stPixelConvertParam.enDstPixelType = MyCamera.MvGvspPixelType.PixelType_Gvsp_Mono8;
-            stPixelConvertParam.nDstBufferSize = (uint)(nWidth * nHeight * 3);
+            stPixelConvertParam.nDstBufferSize = nDstBufferSize;
 
             nRet = device.MV_CC_ConvertPixelType_NET(ref stPixelConvertParam);//格式转换
             if (MyCamera.MV_OK != nRet)
@@ -236,10 +237,12 @@ namespace WindowsFormsApplication1.Core.Camera
             return nRet;
         }
 
-        /// <summary>其他彩色格式转为 RGB8。与 Form1.ConvertToRGB 等价。</summary>
-        public static Int32 ConvertToRGB(MyCamera device, IntPtr pSrc, ushort nHeight, ushort nWidth, MyCamera.MvGvspPixelType nPixelType, IntPtr pDst)
+        /// <summary>★第89轮 P0-4：彩色统一直接转 BGR8_Packed（内存 B,G,R，正好匹配 GDI+ Format24bppRgb），
+        /// 省掉原逐像素 R/B 交换循环；源/目标长度使用调用方真实值。</summary>
+        public static Int32 ConvertToRGB(MyCamera device, IntPtr pSrc, ushort nHeight, ushort nWidth,
+            MyCamera.MvGvspPixelType nPixelType, IntPtr pDst, uint nSrcDataLen, uint nDstBufferSize)
         {
-            if (IntPtr.Zero == pSrc || IntPtr.Zero == pDst)
+            if (IntPtr.Zero == pSrc || IntPtr.Zero == pDst || nSrcDataLen == 0 || nDstBufferSize == 0)
             {
                 return MyCamera.MV_E_PARAMETER;
             }
@@ -256,12 +259,10 @@ namespace WindowsFormsApplication1.Core.Camera
             stPixelConvertParam.nWidth = nWidth;//图像宽度
             stPixelConvertParam.nHeight = nHeight;//图像高度
             stPixelConvertParam.enSrcPixelType = nPixelType;//源数据的格式
-            stPixelConvertParam.nSrcDataLen = (uint)(nWidth * nHeight * ((((uint)nPixelType) >> 16) & 0x00ff) >> 3);
-
-            stPixelConvertParam.nDstBufferSize = (uint)(nWidth * nHeight * ((((uint)MyCamera.MvGvspPixelType.PixelType_Gvsp_RGB8_Packed) >> 16) & 0x00ff) >> 3);
+            stPixelConvertParam.nSrcDataLen = nSrcDataLen;
             stPixelConvertParam.pDstBuffer = pDst;//转换后的数据
-            stPixelConvertParam.enDstPixelType = MyCamera.MvGvspPixelType.PixelType_Gvsp_RGB8_Packed;
-            stPixelConvertParam.nDstBufferSize = (uint)nWidth * nHeight * 3;
+            stPixelConvertParam.enDstPixelType = MyCamera.MvGvspPixelType.PixelType_Gvsp_BGR8_Packed;
+            stPixelConvertParam.nDstBufferSize = nDstBufferSize;
 
             nRet = device.MV_CC_ConvertPixelType_NET(ref stPixelConvertParam);//格式转换
             if (MyCamera.MV_OK != nRet)

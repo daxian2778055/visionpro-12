@@ -48,6 +48,9 @@ namespace WindowsFormsApplication1
         /// <summary>建链超时（毫秒）。默认 3000，防止不可达/半开网关时同步阻塞卡死调用线程。</summary>
         public int ConnectTimeOutMs { get; set; } = 3000;
 
+        /// <summary>★第90轮 P1-2：读写超时（毫秒）。默认 2000，防止 PLC 断链/半开连接时读写无限期挂起拖死输出队列。</summary>
+        public int ReceiveTimeOutMs { get; set; } = 2000;
+
         // ★A1 修复：以 ConnectServer 的真实结果为准（旧实现 "Client != null" 会把建链失败误判为已连接）。
         private volatile bool _connected;
 
@@ -69,6 +72,7 @@ namespace WindowsFormsApplication1
                 Client.SA1 = SA1;
                 Client.DA2 = DA2;
                 Client.ConnectTimeOut = ConnectTimeOutMs;   // ★ 2026-09-11：设置建链超时，避免网关卡顿时长时间挂起
+                Client.ReceiveTimeOut = ReceiveTimeOutMs;   // ★第90轮 P1-2：读写超时，断链时不再无限期挂起
                 if (dataFormat.HasValue)
                     Client.ByteTransform.DataFormat = dataFormat.Value;
                 OperateResult result = Client.ConnectServer();
@@ -116,6 +120,8 @@ namespace WindowsFormsApplication1
             catch { }
             try
             {
+                Client.ConnectTimeOut = ConnectTimeOutMs;
+                Client.ReceiveTimeOut = ReceiveTimeOutMs;
                 bool ok = Client.ConnectServer().IsSuccess;
                 _connected = ok;
                 return ok;
