@@ -70,7 +70,8 @@ namespace WindowsFormsApplication1
                     else if (parsed > MaxReceiveTimeOutMs) parsed = MaxReceiveTimeOutMs;
                     return parsed;
                 }
-                return DefaultReceiveTimeOutMs;
+                // ★第93轮 P3：首个重复键非法时继续查找后续键，全部非法/缺省才回退默认
+                continue;
             }
             return DefaultReceiveTimeOutMs;
         }

@@ -43,6 +43,7 @@ namespace WindowsFormsApplication1.Core.Threading
         private bool? _pendingRaiseTarget;
         private long _raiseNotBeforeMs;
         private long _nextAttemptMs;    // 写失败后的重试退避截止时刻
+        private long _retryDelayMs;     // ★第93轮 P2-1：空闲失败重试的指数退避（200→400→…→5000ms）
         private bool _busy;             // 后台线程正在执行线路写入
         private bool _resetRequested;   // 请求强制复位两路（含清输出标志）
         private bool _disposed;
@@ -89,6 +90,7 @@ namespace WindowsFormsApplication1.Core.Threading
                 _desiredLine = okLine;
                 _requestEpoch = executionEpoch;
                 _deadlineMs = now + holdMs;
+                _retryDelayMs = 0;
                 if (!sameLine)
                 {
                     // 新极性/首次：作废旧线的预延时目标，重新按本次预延时走
@@ -120,6 +122,7 @@ namespace WindowsFormsApplication1.Core.Threading
                 _pendingRaiseTarget = null;
                 _raiseNotBeforeMs = 0;
                 _nextAttemptMs = 0;
+                _retryDelayMs = 0;
                 _resetRequested = true;
                 Monitor.PulseAll(_sync);
             }
@@ -273,14 +276,20 @@ namespace WindowsFormsApplication1.Core.Threading
                             if (!stillHigh) _physicalLine = null;
                             _pendingRaiseTarget = null;
                             _raiseNotBeforeMs = 0;
+                            long now = _clock.ElapsedMilliseconds;
                             if (stillHigh)
                             {
-                                _nextAttemptMs = _clock.ElapsedMilliseconds + 200;
+                                ScheduleFailureBackoffLocked(now, !_desiredLine.HasValue);
                                 Log("复位拉低输出线失败（物理输出仍可能为高），将重试");
                             }
                             else
                             {
                                 _nextAttemptMs = 0;
+                                _retryDelayMs = 0;
+                                // ★第93轮 P3：复位耗时可能吃掉新代次首个脉冲的保持窗口，若复位期间已有新 Trigger，则补足 holdMs
+                                if (_desiredLine.HasValue
+                                    && (_epochProvider == null || _epochProvider() == _requestEpoch))
+                                    _deadlineMs = Math.Max(_deadlineMs, now + _holdMs);
                             }
                             _busy = false;
                             Monitor.PulseAll(_sync);
@@ -300,11 +309,13 @@ namespace WindowsFormsApplication1.Core.Threading
                                 _pendingRaiseTarget = null;
                                 _raiseNotBeforeMs = 0;
                                 _nextAttemptMs = 0;
+                                _retryDelayMs = 0;
                             }
                             else
                             {
-                                // 保留 _physicalLine=旧高线（不假记账），退避后重试
-                                _nextAttemptMs = _clock.ElapsedMilliseconds + 200;
+                                // 保留 _physicalLine=旧高线（不假记账），退避后重试：
+                                // 空闲（无期望脉冲）时用指数退避避免相机长期离线 200ms 持续空转；活跃切换仍 200ms 重试
+                                ScheduleFailureBackoffLocked(_clock.ElapsedMilliseconds, !_desiredLine.HasValue);
                                 Log((from.HasValue && from.Value ? "拉低OK输出" : "拉低NG输出")
                                     + "失败，稍后重试");
                             }
@@ -331,6 +342,7 @@ namespace WindowsFormsApplication1.Core.Threading
                                     _deadlineMs = Math.Max(_deadlineMs, now + _holdMs);
                                 }
                                 _nextAttemptMs = 0;
+                                _retryDelayMs = 0;
                             }
                             else
                             {
@@ -357,6 +369,22 @@ namespace WindowsFormsApplication1.Core.Threading
             long wait = untilMs - now;
             if (wait < 1) wait = 1;
             Monitor.Wait(_sync, wait > 500 ? 500 : (int)wait);
+        }
+
+        /// <summary>★第93轮 P2-1：写失败退避。idle=true 时空闲重试按 200→400→…→5000ms 指数退避，
+        /// 避免相机长期不在线/已关闭时控制器每 200ms 无意义空转；活跃切换保持 200ms 快速重试。</summary>
+        private void ScheduleFailureBackoffLocked(long now, bool idle)
+        {
+            if (idle)
+            {
+                if (_retryDelayMs < 200) _retryDelayMs = 200;
+                _nextAttemptMs = now + _retryDelayMs;
+                _retryDelayMs = Math.Min(5000, _retryDelayMs * 2);
+            }
+            else
+            {
+                _nextAttemptMs = now + 200;
+            }
         }
 
         private bool InvokeLine(Func<bool, bool> action, bool high, string what)

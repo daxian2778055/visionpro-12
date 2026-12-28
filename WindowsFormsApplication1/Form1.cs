@@ -196,7 +196,9 @@ namespace WindowsFormsApplication1
                     int io = i + 1;
                     arrPulse[i] = new RetriggerableIoPulse(
                         "cam" + io,
-                        () => System.Threading.Volatile.Read(ref _executionEpoch),
+                        // ★第94轮：测试模式期间返回无效代次 -1，使任何在途生产 Trigger 均被拒绝/旧输出自动撤线，
+                        //   不再通过 AdvanceExecutionEpoch 推进全局代次，避免误伤结果回写/存图/CSV/自动曝光等异步任务。
+                        () => _ioTestMode ? -1 : System.Threading.Volatile.Read(ref _executionEpoch),
                         high => WriteProductionIoLine(io, true, high),
                         high => WriteProductionIoLine(io, false, high),
                         m => _logger.WriteLog(m));
@@ -5075,8 +5077,11 @@ namespace WindowsFormsApplication1
                     ReleaseFrameBitmap(slot);
                     bmp[slot] = frame.Image;
                     var payload = frame.Trigger != null ? frame.Trigger.Payload : default(System.Collections.Generic.KeyValuePair<string, string>);
+                    // ★第93轮 P1-3：把回调时刻确定的 displayOnlyManual 原样透传到检测内核，
+                    //   不在出队时按当时运行状态重算，避免“停止点手动后立刻运行/运行中手动后立刻停止”改变帧性质。
                     getrecord(job, payload, frame.Trigger?.Source, frame.Image == null, true,
-                        frame.Trigger, frame.CallbackTimestamp, frame.ExposureUs, pendingBacklog > 0);
+                        frame.Trigger, frame.CallbackTimestamp, frame.ExposureUs, pendingBacklog > 0,
+                        false, frame.DisplayOnlyManual);
                 }
                 catch (Exception ex)
                 {
@@ -5927,7 +5932,7 @@ namespace WindowsFormsApplication1
         /// </summary>
         private void getrecord(Myjob myjob, System.Collections.Generic.KeyValuePair<string, string> payload, CommTriggerSource frameSrc = null, bool acquisitionFailed = false, bool tokenHeldByCaller = false,
             CameraTriggerRecord frameTrigger = null, long frameCallbackTimestamp = 0, float frameExposureUs = -1f, bool shedDisplay = false,
-            bool recordBusyHeldByCaller = false)
+            bool recordBusyHeldByCaller = false, bool displayOnlyManual = false)
         {
             // ★G1 修复：每槽 recordBusy CAS 互斥——UI 手动回图(~24处)与检测线程都汇流到本方法→block.Run，
             //   _inspectionLifecycle.TryEnter 只是暂停门+计数（允许多个并发进入），挡不住同 block 双线程 Run。
@@ -5976,7 +5981,7 @@ namespace WindowsFormsApplication1
                         return;
                     }
                     GetRecordCore(myjob, payload, frameSrc, acquisitionFailed, tokenHeldByCaller,
-                        frameTrigger, frameCallbackTimestamp, frameExposureUs, shedDisplay);
+                        frameTrigger, frameCallbackTimestamp, frameExposureUs, shedDisplay, displayOnlyManual);
                 }
                 finally { _inspectionLifecycle.Exit(); }
             }
@@ -6237,15 +6242,15 @@ namespace WindowsFormsApplication1
         }
 
         private void GetRecordCore(Myjob myjob, System.Collections.Generic.KeyValuePair<string, string> payload, CommTriggerSource frameSrc, bool acquisitionFailed, bool fromInspectQueue = false,
-            CameraTriggerRecord frameTrigger = null, long frameCallbackTimestamp = 0, float frameExposureUs = -1f, bool shedDisplay = false)
+            CameraTriggerRecord frameTrigger = null, long frameCallbackTimestamp = 0, float frameExposureUs = -1f, bool shedDisplay = false,
+            bool displayOnlyManual = false)
         {
             // ★第86轮：检测入口时刻（仅离线回图等没有触发/回帧时间戳时兜底计算耗时）。
             long inspectStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             EnsureCameraOutWork(); // ★P2-1：本帧用输出队列，惰性初始化一次
             // ★第53轮：本帧是否已在「总数计算」处计入检测数——异常逃逸时据此决定要不要记丢帧。
             bool countedThisFrame = false;
-            bool displayOnlyManual = false;
-            bool acctQueue = fromInspectQueue;
+            bool acctQueue = fromInspectQueue && !displayOnlyManual;
             try
             {
                 if (myjob?.block == null)
@@ -6265,11 +6270,8 @@ namespace WindowsFormsApplication1
                 string tempout3;
                 string modbustcps = "无";
                 string modbusrtus = "无";
-                // ★第91轮 P1：停止态界面手动软触发的调机帧——允许跑流程仅用于画面/结果展示，
-                //   不进入生产统计/IO/PLC/存图；也不计入帧账本漏帧/耗时异常日志。
-                displayOnlyManual = frameTrigger != null && frameTrigger.IsManual
-                    && !(_jobs.yunxing && myjob.yun == 1 && myjob.en == 1);
-                acctQueue = fromInspectQueue && !displayOnlyManual;
+                // ★第91轮 P1 / ★第93轮 P1-3：displayOnlyManual 已由回调时刻随 InspectionFrame 透传进来，
+                //   这里不再按出队时刻的 yunxing/yun/en 重算（避免同一帧在回调与检测内核被判定成两种性质）。
                 //if (myjob.IOyanshi == 0)
                 //    tempyanshi = false;
                 if (displayOnlyManual || (((_jobs.yunxing == true && myjob.yun == 1) || myjob.trriger == 1) && myjob.en == 1))
@@ -6725,6 +6727,8 @@ namespace WindowsFormsApplication1
                                             if (baoguang_temp < expRange.fMin) baoguang_temp = expRange.fMin;
                                             if (baoguang_temp > expRange.fMax) baoguang_temp = expRange.fMax;
                                         }
+                                        // ★第93轮 P2-2：SDK 调用前复查代次，旧方案的自动曝光任务不得再改新方案相机
+                                        if (Volatile.Read(ref _executionEpoch) != autoExpEpoch) return;
                                         int nRet = _cameraCtrl.Cameras[camIdx].MV_CC_SetFloatValue_NET("ExposureTime", baoguang_temp);
                                         if (nRet != MyCamera.MV_OK)
                                         {
@@ -6732,7 +6736,9 @@ namespace WindowsFormsApplication1
                                         }
                                         else
                                         {
-                                            // ★第92轮 P2-5：记录自动曝光实际值，供看门狗动态下限跟随（负值/异常夹 0）
+                                            // ★第92轮 P2-5 / ★第93轮 P2-2：写记录前复查代次，避免停止/切型/换流程期间
+                                            //   SDK 调用返回后把旧方案曝光值写回已被 AdvanceExecutionEpoch 清零的数组
+                                            if (Volatile.Read(ref _executionEpoch) != autoExpEpoch) return;
                                             if (baoguang_temp > 0)
                                                 Interlocked.Exchange(ref _autoExposureUs[camIdx],
                                                     (long)Math.Ceiling((double)baoguang_temp));
@@ -16008,6 +16014,10 @@ namespace WindowsFormsApplication1
                 // ★第89轮 P0-1：正常拆除确定执行 → 按“停止运行”收口：清 yunxing / 12路 yun / 布防 / 在途帧队列，
                 //   防止关相机后 yun 残留导致再点运行跳过 PrepareCameraGrab，界面假报“启动运行成功”。
                 ResetRunStateForCameraClose();
+                // ★第93轮 P2-1：ResetRunStateForCameraClose 内 AdvanceExecutionEpoch 触发的 IO 复位是异步的；
+                //   必须在销毁相机句柄之前同步等待物理输出拉低完成（最多 1500ms），否则控制器在句柄置空后
+                //   才写低会失败并长期空转重试（每 5s 告警日志，期间再点运行还会等满超时）。
+                try { ResetMyJobOutputs(true); } catch { }
                 // ★修复（全代码复审）：拆除已确定执行 → 清空 12 路在途通讯触发记录。原实现关/开相机都不清，
                 //   关闭前"命令成功但不回帧"的记录会活到重开后第一帧，配旧 payload/旧来源连接回写。
                 try { _jobs.ClearAllCommTriggerPending(); } catch { }

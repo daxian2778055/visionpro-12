@@ -3225,15 +3225,32 @@ namespace WindowsFormsApplication1
             }
         }
 
+        private bool _ioTestCheckRestoring = false;
+
         private void checkBox69_CheckedChanged(object sender, EventArgs e)
         {
+            if (_ioTestCheckRestoring) return;
+            // ★第94轮/第95轮：运行中及启动流程期间均禁止开启 IO 测试——启动早期 yunxing 尚未置 true
+            //   但 _startFlowRunning 已置 1，若不拦截会导致 _ioTestMode 残留 true，整段运行生产 IO 被静默压制。
+            //   timer17_Tick 运行中本就跳过，勾选只会触发复位/压制生产 IO；复原勾选并提示操作员先停止运行。
+            if (checkBox69.CheckState == CheckState.Checked
+                && _jobs != null
+                && (_jobs.yunxing || System.Threading.Volatile.Read(ref _startFlowRunning) != 0))
+            {
+                _ioTestCheckRestoring = true;
+                try { checkBox69.CheckState = CheckState.Unchecked; }
+                finally { _ioTestCheckRestoring = false; }
+                try { _logger.WriteLog("启动/运行期间禁止开启 IO 测试，请先停止运行"); } catch { }
+                try { label133.Text = "请先停止运行再开启 IO 测试"; } catch { }
+                return;
+            }
             // ★R8：重新勾选从"低电平拍"干净起步；解除勾选时同步恢复设计间隔（防上次停在缩短态）
             _timer17Phase = 0;
             try { timer17.Interval = Timer17BaseIntervalMs; } catch { }
             if (checkBox69.CheckState == CheckState.Checked)
             {
-                // ★第92轮 P2-5：测试模式期间禁止检测侧单稳态控制器触发（避免双头写线状态错乱），
-                //   并先撤销在途生产脉冲、把两路输出复位到断态后再启动测试节拍。
+                // ★第92轮 P2-5 / ★第94轮：测试模式期间控制器 epoch 提供器返回 -1，任何旧/新生产 Trigger
+                //   都会被拒绝并唤醒撤销旧输出；无需推进全局 _executionEpoch，不波及其它帧的异步回写/存图/CSV/自动曝光。
                 _ioTestMode = true;
                 try { ResetMyJobOutputs(true); } catch { }
                 timer17.Enabled = true;

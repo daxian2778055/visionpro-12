@@ -49,5 +49,17 @@ namespace WindowsFormsApplication1.Tests
             };
             Assert.AreEqual(3000, CommLinkTimeoutConfig.ParseReceiveTimeOutMs(lines));
         }
+
+        [TestMethod]
+        public void Parse_首个重复键非法_继续查找后续合法键()
+        {
+            var lines = new[]
+            {
+                "[Comm]",
+                "ReceiveTimeOutMs=abc",
+                "ReceiveTimeOutMs=3600 ; 后续合法值"
+            };
+            Assert.AreEqual(3600, CommLinkTimeoutConfig.ParseReceiveTimeOutMs(lines));
+        }
     }
 }
