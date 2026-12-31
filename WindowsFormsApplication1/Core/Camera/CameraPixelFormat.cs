@@ -30,6 +30,9 @@ namespace WindowsFormsApplication1.Core.Camera
     /// </summary>
     public static class CameraPixelFormatHelper
     {
+        [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory", SetLastError = false)]
+        private static extern void CopyMemory(IntPtr dest, IntPtr src, UIntPtr count);
+
         public static int GetBytesPerPixel(CameraPixelFormat format)
         {
             switch (format)
@@ -170,21 +173,29 @@ namespace WindowsFormsApplication1.Core.Camera
                     int dstStride = Math.Abs(data.Stride);  // 目标行字节（GDI+ 已按 4 字节对齐）
                     bool swapRb = !isMono && (srcFormat == CameraPixelFormat.Rgb8); // 源 R,G,B -> 目标 B,G,R
 
-                    byte[] row = new byte[Math.Max(srcStride, dstStride)];
-                    for (int y = 0; y < height; y++)
+                    if (srcStride == dstStride && !swapRb)
                     {
-                        Marshal.Copy(new IntPtr(pData.ToInt64() + (long)y * srcStride), row, 0, srcStride);
-                        if (swapRb)
+                        // ★第97轮：宽度已满足 4 字节对齐时整块一次拷贝，省掉每行 Marshal.Copy 与临时行缓冲分配。
+                        CopyMemory(data.Scan0, pData, new UIntPtr((uint)(srcStride * height)));
+                    }
+                    else
+                    {
+                        byte[] row = new byte[Math.Max(srcStride, dstStride)];
+                        for (int y = 0; y < height; y++)
                         {
-                            for (int x = 0; x < width; x++)
+                            Marshal.Copy(new IntPtr(pData.ToInt64() + (long)y * srcStride), row, 0, srcStride);
+                            if (swapRb)
                             {
-                                byte t = row[x * 3];
-                                row[x * 3] = row[x * 3 + 2];
-                                row[x * 3 + 2] = t;
+                                for (int x = 0; x < width; x++)
+                                {
+                                    byte t = row[x * 3];
+                                    row[x * 3] = row[x * 3 + 2];
+                                    row[x * 3 + 2] = t;
+                                }
                             }
+                            // 目标行尾部 padding（dstStride-srcStride）保持 0
+                            Marshal.Copy(row, 0, new IntPtr(data.Scan0.ToInt64() + (long)y * dstStride), srcStride);
                         }
-                        // 目标行尾部 padding（dstStride-srcStride）保持 0
-                        Marshal.Copy(row, 0, new IntPtr(data.Scan0.ToInt64() + (long)y * dstStride), srcStride);
                     }
                 }
                 finally

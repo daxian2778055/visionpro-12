@@ -5037,6 +5037,109 @@ namespace WindowsFormsApplication1
         private readonly int[] _lastDropLogCount = new int[12];
         // ★第88轮：偶发慢帧分段日志限流（每路 5 秒最多一条），用于定位 100ms 级异常耗时来源。
         private readonly int[] _lastSlowLatencyLogTick = new int[12];
+        // ★第97轮：VisionPro CogToolBlock/CogToolGroup 默认开启内部 GarbageCollectionEnabled，
+        //   每次 Run 的 OnRan 会触发 GC.Collect（全进程 STW），造成每帧 100ms 级停顿。
+        //   ★第98轮：进一步发现 VisionPro 各工具块默认 LastRunRecordEnable 会每帧生成
+        //   全量子工具记录（含 PatInspect 差异图/掩膜、PMAlign 结果图等），生产原图显示模式
+        //   根本不用这些 record，却白烧 CPU/内存；这里按 block 缓存原始配置，需要时关闭/恢复。
+        private sealed class VpRecordPropEntry
+        {
+            public object Tool;
+            public System.Reflection.PropertyInfo Prop;
+            public object Original;
+        }
+        private sealed class VpRecordConfig
+        {
+            public readonly System.Collections.Generic.List<VpRecordPropEntry> Entries =
+                new System.Collections.Generic.List<VpRecordPropEntry>();
+            public bool RecordDisabled;
+            public bool DisableLogged;
+        }
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<CogToolBlock, VpRecordConfig> _vpConfigs =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<CogToolBlock, VpRecordConfig>();
+
+        /// <summary>递归收集并关闭 VisionPro ToolGroup/ToolBlock 内置的每 Run 强制 GC，
+        /// 同时缓存所有工具的 LastRunRecordEnable/LastRunRecordDiagEnable 原值，供按显示模式关闭/恢复记录生成。</summary>
+        private static void CollectVisionProToolConfig(ICogTool tool, VpRecordConfig cfg, int depth)
+        {
+            if (tool == null || depth > 32) return;
+            try
+            {
+                var group = tool as CogToolGroup;
+                if (group != null)
+                {
+                    try { group.GarbageCollectionEnabled = false; } catch { }
+                }
+                Type t = tool.GetType();
+                CollectVpRecordProp(tool, t, "LastRunRecordEnable", cfg);
+                CollectVpRecordProp(tool, t, "LastRunRecordDiagEnable", cfg);
+                if (group != null)
+                {
+                    var tools = group.Tools;
+                    if (tools != null)
+                    {
+                        foreach (object item in tools)
+                        {
+                            var child = item as ICogTool;
+                            if (child != null) CollectVisionProToolConfig(child, cfg, depth + 1);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void CollectVpRecordProp(object tool, Type t, string propName, VpRecordConfig cfg)
+        {
+            try
+            {
+                var prop = t.GetProperty(propName, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+                if (prop == null || !prop.CanRead || !prop.CanWrite || prop.GetIndexParameters().Length != 0) return;
+                object orig = prop.GetValue(tool, null);
+                if (orig == null || !orig.GetType().IsEnum) return;
+                cfg.Entries.Add(new VpRecordPropEntry { Tool = tool, Prop = prop, Original = orig });
+            }
+            catch { }
+        }
+
+        private VpRecordConfig GetVpConfig(CogToolBlock block)
+        {
+            if (block == null) return null;
+            return _vpConfigs.GetValue(block, b =>
+            {
+                var cfg = new VpRecordConfig();
+                CollectVisionProToolConfig(b, cfg, 0);
+                return cfg;
+            });
+        }
+
+        private void EnsureVisionProForcedGcDisabled(CogToolBlock block)
+        {
+            GetVpConfig(block);
+        }
+
+        /// <summary>按当前显示模式切换 VisionPro 记录生成：原图显示/不显示时关闭全量 record，
+        /// 切回 VisionPro 结果图显示时恢复工具原始记录配置。</summary>
+        private void ApplyVisionProRecordMode(CogToolBlock block, bool disable)
+        {
+            var cfg = GetVpConfig(block);
+            if (cfg == null || cfg.RecordDisabled == disable) return;
+            foreach (var entry in cfg.Entries)
+            {
+                try
+                {
+                    object value = disable ? Enum.ToObject(entry.Prop.PropertyType, 0) : entry.Original;
+                    entry.Prop.SetValue(entry.Tool, value, null);
+                }
+                catch { }
+            }
+            cfg.RecordDisabled = disable;
+            if (disable && !cfg.DisableLogged)
+            {
+                cfg.DisableLogged = true;
+                try { _logger.WriteLog("VisionPro 记录生成已关闭（原图/无显示模式）：工具记录属性 " + cfg.Entries.Count + " 项"); } catch { }
+            }
+        }
 
         private void InspectWorker(int slot)
         {
@@ -5259,23 +5362,74 @@ namespace WindowsFormsApplication1
             }
             if (src.PixelFormat == PixelFormat.Format8bppIndexed)
                 return new CogImage8Grey(src);
-            Bitmap use = src;
-            Bitmap owned = null;
-            if (src.PixelFormat != PixelFormat.Format24bppRgb)
+            // ★第99轮：灰度输入不再走 CogImage24PlanarColor + GetIntensityImage（每帧额外分配
+            //   5.7MB 彩色 CogImage 与 1.9MB 灰度 CogImage，且中间彩色对象未释放，持续吃内存/GC）。
+            //   已用 6 个已知像素实测 VisionPro GetIntensityImage 的灰度公式为 (R+G+B)/3 整数截断，
+            //   这里直接逐行转 8bpp 灰度位图后构造 CogImage8Grey，公式完全一致、只分配一张灰度图。
+            if (src.PixelFormat == PixelFormat.Format24bppRgb)
             {
-                owned = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb);
+                using (Bitmap gray = ConvertToAverageGrayBitmap(src))
+                    return new CogImage8Grey(gray);
+            }
+            using (Bitmap owned = new Bitmap(src.Width, src.Height, PixelFormat.Format24bppRgb))
+            {
                 using (Graphics g = Graphics.FromImage(owned))
                     g.DrawImage(src, 0, 0, src.Width, src.Height);
-                use = owned;
+                using (Bitmap gray = ConvertToAverageGrayBitmap(owned))
+                    return new CogImage8Grey(gray);
             }
+        }
+
+        /// <summary>★第99轮：24bpp RGB 位图逐行转 8bpp 灰度位图，灰度值=(R+G+B)/3（与 VisionPro
+        /// GetIntensityImage 实测公式一致）。用 LockBits + 行缓冲拷贝，避免逐像素 P/Invoke。</summary>
+        private static Bitmap ConvertToAverageGrayBitmap(Bitmap src)
+        {
+            if (src == null) return null;
+            int width = src.Width;
+            int height = src.Height;
+            var dst = new Bitmap(width, height, PixelFormat.Format8bppIndexed);
             try
             {
-                CogImage24PlanarColor c24 = new CogImage24PlanarColor(use);
-                return CogImageConvert.GetIntensityImage(c24, 0, 0, c24.Width, c24.Height);
+                ColorPalette palette = dst.Palette;
+                for (int i = 0; i < 256; i++) palette.Entries[i] = Color.FromArgb(i, i, i);
+                dst.Palette = palette;
+                BitmapData srcData = src.LockBits(new Rectangle(0, 0, width, height),
+                    ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+                try
+                {
+                    BitmapData dstData = dst.LockBits(new Rectangle(0, 0, width, height),
+                        ImageLockMode.WriteOnly, PixelFormat.Format8bppIndexed);
+                    try
+                    {
+                        int srcStride = srcData.Stride;
+                        int dstStride = dstData.Stride;
+                        byte[] srcRow = new byte[width * 3];
+                        byte[] dstRow = new byte[width];
+                        for (int y = 0; y < height; y++)
+                        {
+                            Marshal.Copy(new IntPtr(srcData.Scan0.ToInt64() + (long)y * srcStride), srcRow, 0, width * 3);
+                            int si = 0;
+                            int di = 0;
+                            for (int x = 0; x < width; x++)
+                            {
+                                int b = srcRow[si];
+                                int g = srcRow[si + 1];
+                                int r = srcRow[si + 2];
+                                dstRow[di++] = (byte)((r + g + b) / 3);
+                                si += 3;
+                            }
+                            Marshal.Copy(dstRow, 0, new IntPtr(dstData.Scan0.ToInt64() + (long)y * dstStride), width);
+                        }
+                    }
+                    finally { dst.UnlockBits(dstData); }
+                }
+                finally { src.UnlockBits(srcData); }
+                return dst;
             }
-            finally
+            catch
             {
-                if (owned != null) owned.Dispose();
+                dst.Dispose();
+                throw;
             }
         }
 
@@ -6218,7 +6372,8 @@ namespace WindowsFormsApplication1
         /// </summary>
         private void LogSlowInspectionIfNeeded(int camIdx, bool fromInspectQueue, CameraTriggerRecord frameTrigger,
             long frameCallbackTimestamp, float frameExposureUs, long inspectStartTimestamp,
-            long runStartTimestamp, long runEndTimestamp, long resultTimestamp, double processMs, double endToEndMs)
+            long runStartTimestamp, long runEndTimestamp, long resultTimestamp, double processMs, double endToEndMs,
+            double vpRuntimeMs, double rawPreviewMs, int gc0Delta, int gc1Delta, int gc2Delta)
         {
             try
             {
@@ -6230,6 +6385,9 @@ namespace WindowsFormsApplication1
                 _lastSlowLatencyLogTick[camIdx] = now;
                 double prepMs = runStartTimestamp > 0 && runStartTimestamp >= inspectStartTimestamp
                     ? StopwatchTicksToMs(runStartTimestamp - inspectStartTimestamp) : 0;
+                if (rawPreviewMs < 0) rawPreviewMs = 0;
+                if (rawPreviewMs > prepMs) rawPreviewMs = prepMs;
+                double inputPrepMs = Math.Max(0, prepMs - rawPreviewMs);
                 double runMs = runEndTimestamp > 0 && runStartTimestamp > 0 && runEndTimestamp >= runStartTimestamp
                     ? StopwatchTicksToMs(runEndTimestamp - runStartTimestamp) : 0;
                 long outBase = runEndTimestamp > 0 ? runEndTimestamp : runStartTimestamp;
@@ -6256,9 +6414,11 @@ namespace WindowsFormsApplication1
                         + "ms；GC为全进程STW，可能拉长本帧耗时)";
                 }
                 _logger.WriteLog("【耗时异常】相机" + (camIdx + 1) + " 端到端" + endToEndMs.ToString("F1")
-                    + "ms，处理" + processMs.ToString("F1") + "ms[输入/预览" + prepMs.ToString("F1")
-                    + "ms, Run" + runMs.ToString("F1") + "ms, 输出" + outMs.ToString("F1")
-                    + "ms]，检测入口前" + beforeMs.ToString("F1") + "ms，曝光" + exposureMs.ToString("F1") + "ms" + gcHint);
+                    + "ms，处理" + processMs.ToString("F1") + "ms[输入准备" + inputPrepMs.ToString("F1")
+                    + "ms, 原图预览" + rawPreviewMs.ToString("F1") + "ms, Run" + runMs.ToString("F1")
+                    + "ms(VP内部" + vpRuntimeMs.ToString("F1") + "ms), 输出" + outMs.ToString("F1")
+                    + "ms]，GC次数+" + gc0Delta + "/" + gc1Delta + "/" + gc2Delta
+                    + "，检测入口前" + beforeMs.ToString("F1") + "ms，曝光" + exposureMs.ToString("F1") + "ms" + gcHint);
             }
             catch { }
         }
@@ -6269,6 +6429,12 @@ namespace WindowsFormsApplication1
         {
             // ★第86轮：检测入口时刻（仅离线回图等没有触发/回帧时间戳时兜底计算耗时）。
             long inspectStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+            // ★第97轮：慢帧诊断补充 GC 次数与预览分段（只读计数，开销极低）。
+            int gc0AtEntry = GC.CollectionCount(0);
+            int gc1AtEntry = GC.CollectionCount(1);
+            int gc2AtEntry = GC.CollectionCount(2);
+            long rawPreviewStartTimestamp = 0;
+            long rawPreviewEndTimestamp = 0;
             EnsureCameraOutWork(); // ★P2-1：本帧用输出队列，惰性初始化一次
             // ★第53轮：本帧是否已在「总数计算」处计入检测数——异常逃逸时据此决定要不要记丢帧。
             bool countedThisFrame = false;
@@ -6282,6 +6448,8 @@ namespace WindowsFormsApplication1
                             "该路检测流程未加载（block 为空），本帧已接收但未检测，计入漏帧", true);
                     return;
                 }
+                // ★第97轮：关闭 VisionPro 内置每 Run GC.Collect（根因：CogToolGroup.OnRan 在每次 Run 后强制 GC）
+                EnsureVisionProForcedGcDisabled(myjob.block);
                 int jobnumber = 0;
                 int camIdx = ParsePathNumberIndex(myjob);
                 string cuowu1;
@@ -6449,7 +6617,9 @@ namespace WindowsFormsApplication1
                                 {
                                     try
                                     {
+                                        rawPreviewStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
                                         rawPreviewHandledBeforeRun = TryQueueRawPreviewBeforeRun(camIdx, bmp[camIdx]);
+                                        rawPreviewEndTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
                                     }
                                     catch (Exception exPreRaw)
                                     {
@@ -6464,6 +6634,11 @@ namespace WindowsFormsApplication1
                                     // 新一次检测开始即作废“最近 record 缓存”，切回结果时不得复用旧件。
                                     if (camIdx >= 0 && camIdx < 12)
                                         System.Threading.Volatile.Write(ref _resultRecordDirty[camIdx], 1);
+                                    // ★第98轮：原图显示已接管画面/结果文字时，关闭 VisionPro 全量 LastRunRecord 生成；
+                                    //   仅在 VisionPro 结果图显示（非原图且非 ROI 编辑）或原图预览投递失败需回退时才保留记录。
+                                    bool disableVpRecord = camIdx >= 0 && camIdx < 12 && !myjob.roi
+                                        && (!myjob.xuanran || (IsRawDisplayActive(camIdx) && rawPreviewHandledBeforeRun));
+                                    try { ApplyVisionProRecordMode(myjob.block, disableVpRecord); } catch { }
                                     runStartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
                                     myjob.block.Run();
                                     runEndTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -6548,9 +6723,12 @@ namespace WindowsFormsApplication1
                             double endToEndMs = ComputeFrameLatencyMs(frameTrigger, frameCallbackTimestamp, frameExposureUs,
                                 resultTimestamp, inspectStartTimestamp);
                             myjob.time = (long)Math.Round(endToEndMs, MidpointRounding.AwayFromZero);
+                            double rawPreviewMs = rawPreviewStartTimestamp > 0 && rawPreviewEndTimestamp >= rawPreviewStartTimestamp
+                                ? StopwatchTicksToMs(rawPreviewEndTimestamp - rawPreviewStartTimestamp) : 0;
                             LogSlowInspectionIfNeeded(camIdx, acctQueue, frameTrigger, frameCallbackTimestamp,
                                 frameExposureUs, inspectStartTimestamp, runStartTimestamp, runEndTimestamp,
-                                resultTimestamp, processMs, endToEndMs);
+                                resultTimestamp, processMs, endToEndMs, myjob.runtime, rawPreviewMs,
+                                GC.CollectionCount(0) - gc0AtEntry, GC.CollectionCount(1) - gc1AtEntry, GC.CollectionCount(2) - gc2AtEntry);
                             // ★第89轮 P1-1：统一最终判定——超时NG必须同时落到所有下游通道，
                             //   原实现只改 tempout1/tempout2，tempout3/fins/tcp/serial 仍按 runOk 正常输出，
                             //   导致同一超时件在统计/IO/存图/原图文字/PLC回写之间得出相反结果。
