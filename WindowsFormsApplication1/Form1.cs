@@ -137,6 +137,17 @@ namespace WindowsFormsApplication1
                     if (p != null) p.RequestReset();
                 }
             }
+            // ★第96轮：Output1（tempout2）独立控制 IO输出2 后，每路有 OK/NG 两个独立控制器，代次推进需一并撤线
+            var pulsesNg = _cameraIoPulseNg;
+            if (pulsesNg != null)
+            {
+                int nNg = Math.Min(pulsesNg.Length, 12);
+                for (int i = 0; i < nNg; i++)
+                {
+                    var p = pulsesNg[i];
+                    if (p != null) p.RequestReset();
+                }
+            }
             // 旧运行的自动曝光实际值不再代表当前方案，交由新运行重新记录
             for (int i = 0; i < _autoExposureUs.Length; i++)
                 Interlocked.Exchange(ref _autoExposureUs[i], 0);
@@ -169,6 +180,8 @@ namespace WindowsFormsApplication1
         //   极性变化先断后通，停止/切型/退出立即复位），不再走容量 4、满丢最旧、每帧 Sleep 的 IO 队列。
         //   volatile：惰性初始化发布后保证其它线程立即可见完整数组。
         private volatile RetriggerableIoPulse[] _cameraIoPulses;
+        // ★第96轮：IO输出2（NG/Line2）独立控制器；Output 控制输出1，Output1 控制输出2，两路互不排斥可同时输出
+        private volatile RetriggerableIoPulse[] _cameraIoPulseNg;
         // ★F9 修复（2026-09-20）：结果回写专用队列——原实现把"结果回写"与"可丢弃的 IO 脉冲/TCP串口输出"
         //   混投同一个容量 4 队列；节拍较快时 PLC 结果回写被丢弃。
         //   独立队列容量 128（★第90轮扩容；任务仅通信写、耗时短；满员仍丢最旧并打【严重】累计告警，见 CameraWorkQueue）。
@@ -190,16 +203,23 @@ namespace WindowsFormsApplication1
                 //   原实现先发布空数组、后逐个填元素——并发首帧可能在元素仍为 null 时读到数组，
                 //   该帧输出/统计/存图整体丢失。
                 var arrPulse = new RetriggerableIoPulse[12];
+                var arrPulseNg = new RetriggerableIoPulse[12];
                 var arrRes = new CameraWorkQueue[12];   // ★F9：结果回写专用（★第90轮扩容至 128；满员丢最旧并打【严重】累计告警）
                 for (int i = 0; i < 12; i++)
                 {
                     int io = i + 1;
+                    Func<int> epochProvider = () => _ioTestMode ? -1 : System.Threading.Volatile.Read(ref _executionEpoch);
+                    // ★第96轮：IO输出1/IO输出2 各自独立控制器——Output 驱动输出1，Output1 驱动输出2，两路可同时高电平
                     arrPulse[i] = new RetriggerableIoPulse(
-                        "cam" + io,
-                        // ★第94轮：测试模式期间返回无效代次 -1，使任何在途生产 Trigger 均被拒绝/旧输出自动撤线，
-                        //   不再通过 AdvanceExecutionEpoch 推进全局代次，避免误伤结果回写/存图/CSV/自动曝光等异步任务。
-                        () => _ioTestMode ? -1 : System.Threading.Volatile.Read(ref _executionEpoch),
+                        "cam" + io + "-out1",
+                        epochProvider,
                         high => WriteProductionIoLine(io, true, high),
+                        _ => true,   // 输出1控制器不操作 Line2
+                        m => _logger.WriteLog(m));
+                    arrPulseNg[i] = new RetriggerableIoPulse(
+                        "cam" + io + "-out2",
+                        epochProvider,
+                        _ => true,   // 输出2控制器不操作 Line1
                         high => WriteProductionIoLine(io, false, high),
                         m => _logger.WriteLog(m));
                     // ★fix③：注入日志落点（写 LoggingService），任务失败经 CameraWorkQueue.WorkerLoop 用 RateLimitedLog 限流记录，不再空 catch 吞
@@ -208,7 +228,9 @@ namespace WindowsFormsApplication1
                 }
                 // ★N8：先发布结果队列、再发布哨兵 _cameraIoPulses——锁外快判（EnsureCameraOutWork 首行）只看
                 //   _cameraIoPulses，原顺序下并发线程可能在其已非空、_cameraResultWork 仍为 null 时直接 return → 首帧 NRE。
+                // ★第96轮：_cameraIoPulseNg 必须在哨兵 _cameraIoPulses 之前发布，保证其它线程看到哨兵时两数组均已就绪。
                 _cameraResultWork = arrRes;
+                _cameraIoPulseNg = arrPulseNg;
                 _cameraIoPulses = arrPulse;
             }
         }
@@ -6576,25 +6598,24 @@ namespace WindowsFormsApplication1
                                 //   不再每帧生成空转任务 + 12 次 path_number 字符串循环比较。
                                 if (myjob.time >= jiankongshijian)
                                     myjob.runcishu++;
-                                // ★第89轮 P1-1：IO 分拣脉冲改由统一最终判定驱动；原实现拿 tempout1/tempout2 分别
-                                //   与 shuchuqufan 比较，超时NG把两者都改 Reject 后默认（Accept）可能 OK/NG 脉冲都不发。
-                                //   保留“IO已反转”的接线取反语义：未反转 OK 到位送 OK 脉冲、NG 到位送 NG 脉冲；反转则互换两路脉冲。
-                                bool ioInverted = string.Equals(shuchuqufan, "Reject", StringComparison.OrdinalIgnoreCase);
-                                bool sendOkPulse = ioInverted ? effectiveNg : !effectiveNg;
-                                bool sendNgPulse = ioInverted ? !effectiveNg : effectiveNg;
-                                // ★第91轮/第92轮：每路可重触发单稳态脉冲（保持期内同极性结果只续期不拉低，
-                                //   无队列积压；极性变化先断旧线再通新线；停止/切型/退出立即复位；
-                                //   IOyanshi 预延时由控制器可中断执行，timer17 测试勾选期间禁止生产侧触发避免双头写线）。
+                                // ★第96轮：IO输出1/IO输出2 独立判定——Output 控制 IO输出1（Line1），
+                                //   Output1 控制 IO输出2（Line2），各管各的输出；值等于 shuchuqufan（未取反="Accept"、
+                                //   已反转="Reject"）时对应输出线 ON。两路互不排斥，可同帧同时输出。
+                                //   超时/流程失败分支已把 tempout1/tempout2 统一覆写为 Reject，口径与最终判定一致。
+                                bool sendOkPulse = string.Equals(tempout1, shuchuqufan, StringComparison.OrdinalIgnoreCase);
+                                bool sendNgPulse = string.Equals(tempout2, shuchuqufan, StringComparison.OrdinalIgnoreCase);
+                                // ★第91轮/第92轮/第96轮：两路各自独立可重触发单稳态脉冲（保持期内同极性结果只续期不拉低，
+                                //   无队列积压；停止/切型/退出立即复位；IOyanshi 预延时由控制器可中断执行；
+                                //   timer17 测试勾选期间禁止生产侧触发避免双头写线）。
                                 if (camIdx >= 0 && camIdx < 12 && !_ioTestMode)
                                 {
-                                    var ioPulse = _cameraIoPulses != null ? _cameraIoPulses[camIdx] : null;
-                                    if (ioPulse != null)
-                                    {
-                                        bool wantOk = sendOkPulse;
-                                        bool underGate = wantOk ? myjob.outputok < 3 : myjob.outputng < 3;
-                                        if (underGate)
-                                            ioPulse.Trigger(wantOk, IOOutputMs(myjob), myjob.IOyanshi, executionEpoch);
-                                    }
+                                    int holdMs = IOOutputMs(myjob);
+                                    var ioPulseOk = _cameraIoPulses != null ? _cameraIoPulses[camIdx] : null;
+                                    if (sendOkPulse && ioPulseOk != null && myjob.outputok < 3)
+                                        ioPulseOk.Trigger(true, holdMs, myjob.IOyanshi, executionEpoch);
+                                    var ioPulseNg = _cameraIoPulseNg != null ? _cameraIoPulseNg[camIdx] : null;
+                                    if (sendNgPulse && ioPulseNg != null && myjob.outputng < 3)
+                                        ioPulseNg.Trigger(false, holdMs, myjob.IOyanshi, executionEpoch);
                                 }
                             }
                             // ★修复（无协议反馈语义，现场确认）：无协议没有反馈寄存器，反馈就是沿该连接的
@@ -9224,6 +9245,13 @@ namespace WindowsFormsApplication1
                         if (_cameraIoPulses[i] != null) _cameraIoPulses[i].Dispose();
                     }
                 }
+                if (_cameraIoPulseNg != null)
+                {
+                    for (int i = 0; i < 12; i++)
+                    {
+                        if (_cameraIoPulseNg[i] != null) _cameraIoPulseNg[i].Dispose();
+                    }
+                }
                 // ★F9：结果回写专用队列同样释放（不置 null，理由同上）
                 if (_cameraResultWork != null)
                 {
@@ -9540,12 +9568,19 @@ namespace WindowsFormsApplication1
             var jobs = _jobs;
             if (jobs == null || jobs.Myjobs == null) return;
             var ioPulses = _cameraIoPulses;
-            if (ioPulses != null)
+            var ioPulsesNg = _cameraIoPulseNg;
+            if (ioPulses != null || ioPulsesNg != null)
             {
-                int count = Math.Min(12, ioPulses.Length);
+                int count = ioPulses != null ? Math.Min(12, ioPulses.Length) : 0;
+                int countNg = ioPulsesNg != null ? Math.Min(12, ioPulsesNg.Length) : 0;
                 for (int i = 0; i < count; i++)
                 {
                     var p = ioPulses[i];
+                    if (p != null) p.RequestReset();
+                }
+                for (int i = 0; i < countNg; i++)
+                {
+                    var p = ioPulsesNg[i];
                     if (p != null) p.RequestReset();
                 }
                 if (waitForCompletion)
@@ -9561,6 +9596,20 @@ namespace WindowsFormsApplication1
                         {
                             allOff = false;
                             break;
+                        }
+                    }
+                    if (allOff)
+                    {
+                        for (int i = 0; i < countNg; i++)
+                        {
+                            var p = ioPulsesNg[i];
+                            if (p == null) continue;
+                            int remaining = 1500 - (int)sw.ElapsedMilliseconds;
+                            if (remaining < 1 || !p.WaitForOutputsOff(remaining))
+                            {
+                                allOff = false;
+                                break;
+                            }
                         }
                     }
                     if (!allOff)
